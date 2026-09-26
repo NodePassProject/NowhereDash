@@ -352,14 +352,19 @@ function ConvertTo-ImportUri([string]$ApiUrl, [string]$ApiKey) {
     return "np://master?url=$url64&key=$key64"
 }
 
-function Get-NodeApiKey {
+function Get-NodeApiKey($Config) {
     $stateFile = Join-Path $NodeStateDir "openctrl.gob"
     for ($i = 0; $i -lt 20; $i++) {
         if (Test-Path $stateFile) {
             $bytes = [IO.File]::ReadAllBytes($stateFile)
             $text = [Text.Encoding]::ASCII.GetString($bytes)
-            $match = [regex]::Match($text, '[0-9a-f]{32}')
-            if ($match.Success) { return $match.Value }
+            $candidates = [regex]::Matches($text, '[0-9a-f]{32}') | ForEach-Object { $_.Value } | Select-Object -Unique
+            foreach ($candidate in $candidates) {
+                try {
+                    Invoke-NodeApi GET '/info' $candidate $Config | Out-Null
+                    return $candidate
+                } catch { }
+            }
         }
         Start-Sleep -Seconds 1
     }
@@ -367,29 +372,16 @@ function Get-NodeApiKey {
 }
 
 function Test-NodeApi([string]$ApiKey, [System.Collections.IDictionary]$Config) {
-    $scheme = if ([int]$Config.Tls -eq 0) { "http" } else { "https" }
-    $listen = [string]$Config.ListenHost
-    if ($listen -eq "0.0.0.0" -or $listen -eq "") { $listen = "127.0.0.1" }
-    elseif ($listen -eq "::") { $listen = "[::1]" }
-    else { $listen = Format-UrlHost $listen }
-    $uri = "${scheme}://${listen}:$($Config.Port)/$($Config.Prefix)/v2/info"
-    $oldCallback = [Net.ServicePointManager]::ServerCertificateValidationCallback
-    [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-    try {
-        for ($i = 0; $i -lt 20; $i++) {
-            try {
-                Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Headers @{ "X-API-Key" = $ApiKey } -Uri $uri | Out-Null
-                return $true
-            }
-            catch {
-                Start-Sleep -Seconds 1
-            }
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            Invoke-NodeApi GET '/info' $ApiKey $Config | Out-Null
+            return $true
         }
-        return $false
+        catch {
+            Start-Sleep -Seconds 1
+        }
     }
-    finally {
-        [Net.ServicePointManager]::ServerCertificateValidationCallback = $oldCallback
-    }
+    return $false
 }
 
 function Write-NodeRunner {
@@ -403,6 +395,95 @@ Set-Location $config.InstallDir
 exit $LASTEXITCODE
 '@
     Set-Content -Encoding UTF8 -Path $NodeRunner -Value $content
+}
+
+function Test-VersionAtLeast([string]$Actual, [string]$Required) {
+    return [version](($Actual -replace '^v', '') -replace '[-+].*$', '') -ge [version]$Required
+}
+
+function Assert-NodeVersions([string]$Controller, [string]$Runtime) {
+    if (Test-VersionAtLeast $Controller '2.1.0') {
+        if (-not (Test-VersionAtLeast $Runtime '2.0.1')) {
+            throw "OpenCtrl $Controller uses IPC and requires Nowhere >= 2.0.1."
+        }
+    } elseif (Test-VersionAtLeast $Runtime '2.1.1') {
+        throw "Nowhere $Runtime requires OpenCtrl >= 2.1.0. Upgrade both components together."
+    }
+}
+
+function Convert-NodeLogUrl([string]$Url) {
+    $queryStart = $Url.IndexOf('?')
+    if ($queryStart -lt 0) { return $Url }
+    $suffix = $Url.Substring($queryStart + 1).Split('#', 2)
+    $pairs = $suffix[0].Split('&')
+    for ($i = 0; $i -lt $pairs.Length; $i++) {
+        $parts = $pairs[$i].Split('=', 2)
+        if ([Uri]::UnescapeDataString($parts[0]) -ceq 'log') {
+            if ($parts.Length -eq 2 -and [Uri]::UnescapeDataString($parts[1]) -ceq 'event') {
+                $pairs[$i] = $parts[0] + '=info'
+            }
+            break
+        }
+    }
+    $fragment = if ($suffix.Length -eq 2) { '#' + $suffix[1] } else { '' }
+    return $Url.Substring(0, $queryStart + 1) + ($pairs -join '&') + $fragment
+}
+
+function Invoke-NodeApi([string]$Method, [string]$Path, [string]$ApiKey, $Config, $Body = $null) {
+    $scheme = if ([int]$Config.Tls -eq 0) { 'http' } else { 'https' }
+    $listen = [string]$Config.ListenHost
+    if ($listen -eq '0.0.0.0' -or $listen -eq '') { $listen = '127.0.0.1' }
+    elseif ($listen -eq '::') { $listen = '::1' }
+    $uri = "${scheme}://$(Format-UrlHost $listen):$($Config.Port)/$($Config.Prefix)/v2$Path"
+    $arguments = @{
+        UseBasicParsing = $true; TimeoutSec = 15; Method = $Method
+        Headers = @{ 'X-API-Key' = $ApiKey }; Uri = $uri
+    }
+    if ($null -ne $Body) {
+        $arguments.ContentType = 'application/json'
+        $arguments.Body = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress -Depth 20))
+    }
+    $oldCallback = [Net.ServicePointManager]::ServerCertificateValidationCallback
+    try {
+        if ($PSVersionTable.PSVersion.Major -ge 7) { $arguments.SkipCertificateCheck = $true }
+        else { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+        return Invoke-RestMethod @arguments
+    } finally {
+        [Net.ServicePointManager]::ServerCertificateValidationCallback = $oldCallback
+    }
+}
+
+function Update-NodeLogLevels([string]$ApiKey, $Config) {
+    $instances = Invoke-NodeApi GET '/instances' $ApiKey $Config
+    foreach ($instance in $instances) {
+        if ($instance.type -notin @('portal', 'vector')) { continue }
+        $normalized = Convert-NodeLogUrl ([string]$instance.url)
+        if ($normalized -ceq $instance.url) { continue }
+        $id = [string]$instance.id
+        if ($id -notmatch '^[A-Za-z0-9_-]+$') { throw 'Invalid instance ID.' }
+        Invoke-NodeApi PUT "/instances/$id" $ApiKey $Config @{ url = $normalized } | Out-Null
+        if ($instance.status -eq 'stopped') {
+            Invoke-NodeApi PATCH "/instances/$id" $ApiKey $Config @{ action = 'stop' } | Out-Null
+            for ($i = 0; $i -lt 20; $i++) {
+                $state = Invoke-NodeApi GET "/instances/$id" $ApiKey $Config
+                if ($state.status -eq 'stopped') { break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ($state.status -ne 'stopped') { throw "Could not restore stopped instance $id." }
+        }
+        Write-Info "Instance ${id}: migrated log=event to log=info."
+    }
+}
+
+function Backup-NodeUpdate {
+    $paths = @($OpenCtrlBinary, $NowhereBinary, $NodeConfig, $NodeRunner,
+        (Join-Path $NodeStateDir 'openctrl.gob'),
+        (Join-Path $NodeConfigDir 'certs\fullchain.pem'), (Join-Path $NodeConfigDir 'certs\privkey.pem'))
+    for ($i = 0; $i -lt $paths.Count; $i++) {
+        $backup = Join-Path $script:WorkDir "node-backup-$i"
+        if (Test-Path -LiteralPath $paths[$i]) { Copy-Item -Force -LiteralPath $paths[$i] -Destination $backup }
+        [pscustomobject]@{ Path = $paths[$i]; Backup = $backup }
+    }
 }
 
 function Install-Node {
@@ -426,72 +507,86 @@ function Install-Node {
         '^openctrl_.*_windows_amd64\.tar\.gz$' "openctrl.exe"
     $nowhere = Get-ReleaseBinary "nowhere" $NowhereRepo $NowhereVersion "stable" `
         '^nowhere-x86_64-pc-windows-msvc\.zip$' "nowhere.exe"
-
-    Stop-StartupTask $NodeTask
-    New-Item -ItemType Directory -Force -Path $NodeBinDir, $NodeStateDir, $NodeConfigDir, (Join-Path $NodeInstallDir "logs"), (Join-Path $NodeConfigDir "certs") | Out-Null
-    Protect-AdminTree $NodeInstallDir
-    Protect-AdminTree $NodeConfigDir
-
-    $certPath = ""
-    $keyPath = ""
-    if ($OpenCtrlTls -eq 2) {
-        $certPath = Join-Path $NodeConfigDir "certs\fullchain.pem"
-        $keyPath = Join-Path $NodeConfigDir "certs\privkey.pem"
-        Copy-FileIfDifferent $OpenCtrlCert $certPath
-        Copy-FileIfDifferent $OpenCtrlKey $keyPath
+    Assert-NodeVersions $openCtrl.Version $nowhere.Version
+    if (Test-VersionAtLeast $nowhere.Version '2.1.0') {
+        Write-Warning 'Morph 2.1 is incompatible with 2.0.x. Upgrade every Morph-enabled Portal, Vector, next hop and alternate client together.'
     }
 
-    $runtimeParam = [Uri]::EscapeDataString($NowhereBinary)
-    $listen = Format-UrlHost $OpenCtrlListen
-    $masterUrl = "master://${listen}:${OpenCtrlPort}/${OpenCtrlPrefix}?tls=${OpenCtrlTls}&bin=${runtimeParam}"
-    if ($OpenCtrlTls -eq 2) {
-        $masterUrl += "&crt=$([Uri]::EscapeDataString($certPath))&key=$([Uri]::EscapeDataString($keyPath))"
-    }
-    $publicHost = Get-PublicHost
-    $config = [ordered]@{
-        InstallDir = $NodeInstallDir
-        OpenCtrlBinary = $OpenCtrlBinary
-        NowhereBinary = $NowhereBinary
-        MasterUrl = $masterUrl
-        ListenHost = $OpenCtrlListen
-        PublicHost = $publicHost
-        Port = $OpenCtrlPort
-        Prefix = $OpenCtrlPrefix
-        Tls = $OpenCtrlTls
-        CertPath = $certPath
-        KeyPath = $keyPath
-        OpenCtrlVersion = $openCtrl.Version
-        NowhereVersion = $nowhere.Version
-        GitHubProxy = $GitHubProxy
-        LogFile = (Join-Path $NodeInstallDir "logs\openctrl.log")
-    }
-    $config | ConvertTo-Json | Set-Content -Encoding UTF8 $NodeConfig
-    Protect-AdminFile $NodeConfig
-    Write-NodeRunner
-
-    $hadOpenCtrl = Test-Path $OpenCtrlBinary
-    $hadNowhere = Test-Path $NowhereBinary
-    Install-BinaryAtomic $openCtrl.Path $OpenCtrlBinary
-    Install-BinaryAtomic $nowhere.Path $NowhereBinary
-    Register-StartupTask $NodeTask $NodeRunner
-
-    if (-not (Wait-TaskRunning $NodeTask)) {
-        if ($hadOpenCtrl) { Restore-Binary $OpenCtrlBinary }
-        if ($hadNowhere) { Restore-Binary $NowhereBinary }
-        throw "OpenCtrl failed to start. See $($config.LogFile)."
-    }
-
+    $task = Get-ScheduledTask -TaskName $NodeTask -ErrorAction SilentlyContinue
+    $wasRunning = $null -ne $task -and $task.State -eq 'Running'
+    $backup = @(Backup-NodeUpdate)
     try {
-        $apiKey = Get-NodeApiKey
+        Stop-StartupTask $NodeTask
+        $backup = @(Backup-NodeUpdate)
+        New-Item -ItemType Directory -Force -Path $NodeBinDir, $NodeStateDir, $NodeConfigDir, (Join-Path $NodeInstallDir "logs"), (Join-Path $NodeConfigDir "certs") | Out-Null
+        Protect-AdminTree $NodeInstallDir
+        Protect-AdminTree $NodeConfigDir
+
+        $certPath = ""
+        $keyPath = ""
+        if ($OpenCtrlTls -eq 2) {
+            $certPath = Join-Path $NodeConfigDir "certs\fullchain.pem"
+            $keyPath = Join-Path $NodeConfigDir "certs\privkey.pem"
+            Copy-FileIfDifferent $OpenCtrlCert $certPath
+            Copy-FileIfDifferent $OpenCtrlKey $keyPath
+        }
+
+        $runtimeParam = [Uri]::EscapeDataString($NowhereBinary)
+        $listen = Format-UrlHost $OpenCtrlListen
+        $masterUrl = "master://${listen}:${OpenCtrlPort}/${OpenCtrlPrefix}?tls=${OpenCtrlTls}&bin=${runtimeParam}"
+        if ($OpenCtrlTls -eq 2) {
+            $masterUrl += "&crt=$([Uri]::EscapeDataString($certPath))&key=$([Uri]::EscapeDataString($keyPath))"
+        }
+        $publicHost = Get-PublicHost
+        $config = [ordered]@{
+            InstallDir = $NodeInstallDir
+            OpenCtrlBinary = $OpenCtrlBinary
+            NowhereBinary = $NowhereBinary
+            MasterUrl = $masterUrl
+            ListenHost = $OpenCtrlListen
+            PublicHost = $publicHost
+            Port = $OpenCtrlPort
+            Prefix = $OpenCtrlPrefix
+            Tls = $OpenCtrlTls
+            CertPath = $certPath
+            KeyPath = $keyPath
+            OpenCtrlVersion = $openCtrl.Version
+            NowhereVersion = $nowhere.Version
+            GitHubProxy = $GitHubProxy
+            LogFile = (Join-Path $NodeInstallDir "logs\openctrl.log")
+        }
+        $config | ConvertTo-Json | Set-Content -Encoding UTF8 $NodeConfig
+        Protect-AdminFile $NodeConfig
+        Write-NodeRunner
+
+        Install-BinaryAtomic $openCtrl.Path $OpenCtrlBinary
+        Install-BinaryAtomic $nowhere.Path $NowhereBinary
+        Register-StartupTask $NodeTask $NodeRunner
+
+        if (-not (Wait-TaskRunning $NodeTask)) {
+            throw "OpenCtrl failed to start. See $($config.LogFile)."
+        }
+
+        $apiKey = Get-NodeApiKey $config
         if (-not (Test-NodeApi $apiKey $config)) {
             throw "OpenCtrl API health check failed."
         }
-    }
-    catch {
+        if (Test-VersionAtLeast $nowhere.Version '2.1.1') {
+            Update-NodeLogLevels $apiKey $config
+        }
+    } catch {
         Stop-StartupTask $NodeTask
-        if ($hadOpenCtrl) { Restore-Binary $OpenCtrlBinary }
-        if ($hadNowhere) { Restore-Binary $NowhereBinary }
-        Start-ScheduledTask -TaskName $NodeTask -ErrorAction SilentlyContinue
+        foreach ($file in $backup) {
+            if (Test-Path -LiteralPath $file.Backup) {
+                Copy-Item -Force -LiteralPath $file.Backup -Destination $file.Path
+            } elseif (Test-Path -LiteralPath $file.Path) {
+                Remove-Item -Force -LiteralPath $file.Path
+            }
+        }
+        if ($null -eq $task) {
+            Unregister-ScheduledTask -TaskName $NodeTask -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        if ($wasRunning) { Start-ScheduledTask -TaskName $NodeTask -ErrorAction SilentlyContinue }
         throw
     }
 

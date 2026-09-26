@@ -52,6 +52,7 @@ func TestCreateAndUpdateV2Portal(t *testing.T) {
 	tcp, udp, morph := "2006", "2017", "1"
 	req := PortalRequest{Name: "v2", EndpointID: endpoint.ID, ListenHost: "*", SharedKey: "secret", TCPPort: &tcp, UDPPort: &udp, TCPFamily: "4", UDPFamily: "6", Morph: &morph}
 	req.Next, req.Mux = "up%40key@origin.example/udp6:3017", "1"
+	req.LogLevel = "event" // Forms and legacy backups must emit a supported level.
 	service := NewService(database)
 	created, err := service.CreatePortal(req)
 	if err != nil {
@@ -83,6 +84,9 @@ func TestCreateAndUpdateV2Portal(t *testing.T) {
 	}
 	first, _ := url.Parse(commands[0])
 	second, _ := url.Parse(commands[1])
+	if first.Query().Get("log") != "info" || second.Query().Get("log") != "info" || stored.LogLevel != models.LogLevelInfo {
+		t.Fatalf("legacy log level reached the runtime: %v", commands)
+	}
 	if first.Path != "/tcp4:2006/udp6:2017" || first.Query().Get("morph") != "1" || second.Path != "/udp6:2017" || second.Query().Get("morph") != "0" {
 		t.Fatalf("incorrect remote commands: %v", commands)
 	}

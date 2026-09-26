@@ -46,6 +46,33 @@ sudo /tmp/nowheredash-install.sh update dash --non-interactive
 
 For a manual binary deployment, stop the service, replace the `nowheredash` binary, then start it again. Keep the existing working directory, `.env`, `db/`, and `logs/`.
 
+## Nowhere 2.0.x to 2.1.1 / OpenCtrl 2.1.0
+
+`sudo nowhere-ctl update` and the endpoint page's upgrade command both invoke the node installer. The `openctrl` target is an alias for `nowhere`: both update the controller and runtime together, verify downloads, and retain the API key, instance configuration, metadata, and listener settings. Without version arguments, each component uses its latest stable release.
+
+To select the verified pair:
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.1.0 --nowhere-version v2.1.1
+```
+
+On Windows, use `install.ps1 update nowhere -OpenCtrlVersion v2.1.0 -NowhereVersion v2.1.1 -Yes`. The Bash installer now uses `jq` for instance JSON; Linux installs it automatically, while macOS users can run `brew install jq`.
+
+- OpenCtrl 2.1.0 requires the protected `nowhere.telemetry` IPC contract introduced in Nowhere 2.0.1. Nowhere 2.1.1 requires OpenCtrl 2.1.0 or newer because it no longer emits EVENT logs. The installer checks these constraints before stopping the old service.
+- `log=event` is removed; supported levels are `none/debug/info/warn/error`. Forms, legacy backup imports, and Portal/Vector exports migrate the old value to `info`. The installer migrates saved Portal and Vector URLs through the instance API. URL updates restart the affected instance; instances stopped before migration are stopped again afterward. Failed updates restore the executable pair, service configuration, and saved instance state.
+- The `morph=0|1` option is unchanged, but Morph in 2.1 is incompatible with 2.0.x. Upgrade every Morph-enabled Portal, Vector, native `next` hop, and alternate client together. Non-Morph connections retain their wire contract.
+- `NOW_MORPH_TCP_PRELUDE=low7|full8` is a new environment variable, defaulting to `low7`, for the active TCP client. It is not a URL parameter.
+- Remove `NOW_REPORT_INTERVAL` from custom service configuration. `NOW_TELEMETRY_INTERVAL` defaults to `1s`; OpenCtrl still publishes SSE metrics every five seconds, with immediate state and operation updates.
+- Independent TCP/UDP ports, address families, TLS, rate/etar, SOCKS, next, up/down, mux, and sni/pin retain their 2.0 URL rules.
+
+Accounting uses cumulative SSE `tcprx/tcptx/udprx/udptx` counters independently of operational logging and log storage. Coalesced updates and reconnects must be accounted as counter differences, never by summing snapshots. OpenCtrl retains cumulative bytes across instance process restarts; explicit reset starts them from zero again. `mode` and `pool` are always zero.
+
+OpenCtrl and its Nowhere children must share the same user, temporary directory, and process namespace. The installer's parent and child processes meet this requirement, including under systemd `PrivateTmp=true`. Container deployments must put both processes in the same container. TUI collectors must enter the same environment; a host process or sidecar cannot directly collect this IPC.
+
+Certificate SHA-256 fingerprints now use Nowhere's INFO log, but **OpenCtrl discards child stdout/stderr and does not forward fingerprints to SSE**. Dashboard logs contain IPC runtime events, completed accesses, and delivery-gap notices. For a fixed pin, calculate the fingerprint from the actual `tls=2` certificate. Starting a separate `tls=1` process generates a different certificate and cannot provide the existing instance's pin.
+
+References: [Nowhere 2.1.0](https://github.com/NodePassProject/Nowhere/releases/tag/v2.1.0), [Nowhere 2.1.1](https://github.com/NodePassProject/Nowhere/releases/tag/v2.1.1), [OpenCtrl 2.1.0 documentation](https://github.com/NodePassProject/OpenCtrl/blob/v2.1.0/docs/master.md).
+
 ## Migrating From Legacy Dashboards
 
 Legacy dashboard exports that contain old tunnel/client/server/service fields cannot be imported directly. Use this process instead:

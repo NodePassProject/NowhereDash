@@ -242,5 +242,6 @@ func ParsePortalURL(raw string) (*models.Tunnel, error) {
 		}
 	}
 	tunnel := ParseTunnelURL(raw)
+	tunnel.LogLevel = NormalizeLogLevel(tunnel.LogLevel)
 	return tunnel, ValidatePortalTunnel(*tunnel)
 }

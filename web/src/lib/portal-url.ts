@@ -453,12 +453,45 @@ export const portalListenerAddresses = (tunnel: PortalTunnelLike) => {
   ].filter(Boolean);
 };
 
+// Legacy EVENT logging was removed in Nowhere 2.1.1. Preserve other levels,
+// including `none`: IPC telemetry is independent of operational logging.
+export const normalizePortalLogLevel = (level?: string | null) =>
+  !level || level === "event" ? "info" : level;
+
+const migratePortalLogUrl = (raw: string) => {
+  const queryStart = raw.indexOf("?");
+
+  if (queryStart < 0) return raw;
+  let seenLog = false;
+  const query = raw
+    .slice(queryStart + 1)
+    .split("&")
+    .map((pair) => {
+      const separator = pair.indexOf("=");
+      const key = separator < 0 ? pair : pair.slice(0, separator);
+
+      try {
+        if (seenLog || decodeURIComponent(key) !== "log") return pair;
+        seenLog = true;
+        if (decodeURIComponent(pair.slice(separator + 1)) === "event")
+          return `${key}=info`;
+      } catch {
+        // Keep malformed input unchanged for the normal URL validation path.
+      }
+
+      return pair;
+    })
+    .join("&");
+
+  return raw.slice(0, queryStart + 1) + query;
+};
+
 export const buildPortalUrl = (tunnel: PortalTunnelLike) => {
   const existing =
     portalUrlFromCommand(tunnel.commandURL) ||
     portalUrlFromCommand(tunnel.commandLine);
 
-  if (existing) return existing;
+  if (existing) return migratePortalLogUrl(existing);
   if (!tunnel.sharedKey) return "";
   const endpoint = portalServiceEndpoint(tunnel);
 
@@ -518,7 +551,7 @@ export const buildPortalUrl = (tunnel: PortalTunnelLike) => {
     query.set("crt", tunnel.certPath || "");
     query.set("key", tunnel.keyPath || "");
   }
-  query.set("log", tunnel.logLevel || "info");
+  query.set("log", normalizePortalLogLevel(tunnel.logLevel));
 
   return `portal://${encodeComponent(tunnel.sharedKey)}@${formatServiceEndpoint(endpoint)}?${encodeNativeQuery(query)}`;
 };
@@ -578,8 +611,11 @@ export const deriveVectorUrl = (
     rate: sourceValue("rate"),
     etar: sourceValue("etar"),
     socks,
-    log:
-      fromCommand?.parsed.searchParams.get("log") ?? tunnel.logLevel ?? "info",
+    log: normalizePortalLogLevel(
+      fromCommand
+        ? portalQuery(fromCommand.parsed).get("log")
+        : tunnel.logLevel,
+    ),
   });
 
   return `vector://${encodeComponent(sharedKey)}@${formatServiceEndpoint(service)}?${encodeNativeQuery(query)}`;

@@ -55,7 +55,6 @@ const (
 	LogLevelInfo  LogLevel = "info"
 	LogLevelWarn  LogLevel = "warn"
 	LogLevelError LogLevel = "error"
-	LogLevelEvent LogLevel = "event"
 	LogLevelNone  LogLevel = "none"
 )
 

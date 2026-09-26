@@ -99,6 +99,9 @@ NODE_CERT_SET=0
 NODE_KEY_SET=0
 OPENCTRL_VERSION_SET=0
 NOWHERE_VERSION_SET=0
+NODE_UPDATE_PENDING=0
+NODE_WAS_ACTIVE=0
+NODE_ROLLBACK_FILES=()
 
 RELEASE_VERSION=""
 RELEASE_ASSET=""
@@ -130,6 +133,9 @@ die() {
 }
 
 cleanup() {
+    if [[ "$NODE_UPDATE_PENDING" -eq 1 ]]; then
+        rollback_node_update
+    fi
     if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
         rm -rf -- "$WORK_DIR"
     fi
@@ -694,7 +700,7 @@ detect_system() {
 install_dependencies() {
     local missing=()
     local command
-    for command in curl tar awk sed grep find install base64 tr; do
+    for command in curl tar awk sed grep find install base64 tr jq; do
         command -v "$command" >/dev/null 2>&1 || missing+=("$command")
     done
     if ! command -v sha256sum >/dev/null 2>&1 &&
@@ -707,23 +713,23 @@ install_dependencies() {
     fi
 
     if [[ "$PLATFORM" == "Darwin" ]]; then
-        die "缺少基础命令: ${missing[*]}。请先安装 Xcode Command Line Tools。"
+        die "缺少基础命令: ${missing[*]}。请安装 Xcode Command Line Tools；jq 可使用 brew install jq 安装。"
     fi
 
     log_info "安装基础依赖: ${missing[*]}"
     if command -v apt-get >/dev/null 2>&1; then
         apt-get update
-        DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates tar coreutils findutils gawk
+        DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates tar coreutils findutils gawk jq
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y curl ca-certificates tar coreutils findutils gawk
+        dnf install -y curl ca-certificates tar coreutils findutils gawk jq
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y curl ca-certificates tar coreutils findutils gawk
+        yum install -y curl ca-certificates tar coreutils findutils gawk jq
     elif command -v pacman >/dev/null 2>&1; then
-        pacman -Sy --noconfirm curl ca-certificates tar coreutils findutils gawk
+        pacman -Sy --noconfirm curl ca-certificates tar coreutils findutils gawk jq
     elif command -v apk >/dev/null 2>&1; then
-        apk add --no-cache bash curl ca-certificates tar coreutils findutils gawk shadow
+        apk add --no-cache bash curl ca-certificates tar coreutils findutils gawk shadow jq
     else
-        die "无法自动安装依赖，请先安装 curl、tar、coreutils、findutils 和 awk。"
+        die "无法自动安装依赖，请先安装 curl、tar、coreutils、findutils、awk 和 jq。"
     fi
 }
 
@@ -1910,16 +1916,23 @@ extract_node_api_key() {
     local key="" state_file="$NODE_STATE_DIR/openctrl.gob"
     local i
     for ((i = 0; i < 20; i++)); do
-        key=""
-        if [[ -s "$state_file" ]]; then
-            # OpenCtrl persists the 32-character API key in its reserved gob record.
-            key=$(grep -a -o '[0-9a-f]\{32\}' "$state_file" 2>/dev/null |
-                sed -n '1p' || true)
-        fi
-        if [[ "$key" =~ ^[0-9a-f]{32}$ ]]; then
-            printf '%s' "$key"
-            return 0
-        fi
+        # Instance keys or pins can also look like an API key in gob. Validate
+        # candidates against the local API instead of trusting serialization order.
+        while IFS= read -r key; do
+            [[ "$key" =~ ^[0-9a-f]{32}$ ]] || continue
+            if node_api_request GET /info "$key" /dev/null 2>/dev/null; then
+                printf '%s' "$key"
+                return 0
+            fi
+        done < <({
+            if [[ -r "$NODE_API_KEY_FILE" ]]; then
+                cat "$NODE_API_KEY_FILE"
+                printf '\n'
+            fi
+            if [[ -s "$state_file" ]]; then
+                grep -a -o '[0-9a-f]\{32\}' "$state_file" || true
+            fi
+        } | awk 'NF && !seen[$0]++')
         sleep 1
     done
     return 1
@@ -2051,12 +2064,135 @@ prepare_node_config() {
     validate_node_config
 }
 
+version_at_least() {
+    awk -v actual="$1" -v required="$2" 'BEGIN {
+        sub(/^v/, "", actual); sub(/^v/, "", required)
+        sub(/[-+].*$/, "", actual); sub(/[-+].*$/, "", required)
+        split(actual, a, "."); split(required, b, ".")
+        for (i = 1; i <= 4; i++) {
+            if (a[i]+0 > b[i]+0) exit 0
+            if (a[i]+0 < b[i]+0) exit 1
+        }
+        exit 0
+    }'
+}
+
+validate_node_versions() {
+    local controller="$1" runtime="$2"
+    if version_at_least "$controller" 2.1.0; then
+        version_at_least "$runtime" 2.0.1 ||
+            die "OpenCtrl $controller 使用 IPC，要求 Nowhere >= 2.0.1。"
+    elif version_at_least "$runtime" 2.1.1; then
+        die "Nowhere $runtime 已移除 EVENT 日志，要求 OpenCtrl >= 2.1.0。请同时升级两个组件。"
+    fi
+}
+
+# Only change the first native log query. Never decode/re-encode nested
+# credentials, literal '+', unknown options, or later duplicate parameters.
+migrate_node_log_url() {
+    local raw="$1" prefix query fragment="" pair key value result="" separator="" seen=0
+    [[ "$raw" == *'?'* ]] || { printf '%s' "$raw"; return; }
+    prefix="${raw%%\?*}?"
+    query="${raw#*\?}"
+    if [[ "$query" == *'#'* ]]; then
+        fragment="#${query#*#}"
+        query="${query%%#*}"
+    fi
+    while :; do
+        pair="${query%%&*}"
+        key="${pair%%=*}"
+        value="${pair#*=}"
+        if [[ "$seen" -eq 0 && "$key" =~ ^(l|%6[cC])(o|%6[fF])(g|%67)$ ]]; then
+            seen=1
+            if [[ "$pair" == *=* && "$value" =~ ^(e|%65)(v|%76)(e|%65)(n|%6[eE])(t|%74)$ ]]; then
+                pair="$key=info"
+            fi
+        fi
+        result+="$separator$pair"
+        [[ "$query" == *'&'* ]] || break
+        query="${query#*&}"
+        separator="&"
+    done
+    printf '%s%s%s' "$prefix" "$result" "$fragment"
+}
+
+node_api_request() {
+    local method="$1" path="$2" key="$3" output="$4" body="${5:-}"
+    local args=(--noproxy '*' -kfsS --connect-timeout 5 --max-time 15
+        -X "$method" -H "X-API-Key: $key" -o "$output")
+    if [[ -n "$body" ]]; then
+        args+=(-H 'Content-Type: application/json' --data-binary "@$body")
+    fi
+    curl "${args[@]}" "$(node_scheme)://$(node_probe_host):$NODE_PORT/$NODE_PREFIX/v2$path"
+}
+
+migrate_node_log_levels() {
+    local key="$1" instances="$WORK_DIR/node-instances.json" response="$WORK_DIR/node-response.json"
+    local body="$WORK_DIR/node-request.json" id raw normalized status attempts
+    node_api_request GET /instances "$key" "$instances" || return 1
+    jq -e 'type == "array" and all(.[] | select(.type == "portal" or .type == "vector");
+        (.id | type == "string") and (.url | type == "string") and (.status | type == "string"))' "$instances" >/dev/null || return 1
+    while IFS= read -r id; do
+        [[ "$id" =~ ^[[:alnum:]_-]+$ ]] || return 1
+        raw=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .url' "$instances") || return 1
+        normalized=$(migrate_node_log_url "$raw")
+        [[ "$raw" != "$normalized" ]] || continue
+        status=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .status' "$instances") || return 1
+        printf '%s' "$normalized" | jq -Rs '{url: .}' >"$body" || return 1
+        node_api_request PUT "/instances/$id" "$key" "$response" "$body" || return 1
+        # PUT starts the process, including previously stopped instances.
+        # Failed legacy EVENT instances should start with the corrected URL.
+        if [[ "$status" == "stopped" ]]; then
+            printf '%s' '{"action":"stop"}' >"$body"
+            node_api_request PATCH "/instances/$id" "$key" "$response" "$body" || return 1
+            for ((attempts = 0; attempts < 20; attempts++)); do
+                node_api_request GET "/instances/$id" "$key" "$response" || return 1
+                [[ "$(jq -r '.status' "$response")" != "stopped" ]] || break
+                sleep 0.25
+            done
+            [[ "$(jq -r '.status' "$response")" == "stopped" ]] || return 1
+        fi
+        log_info "实例 $id: log=event 已迁移为 log=info。"
+    done < <(jq -r '.[] | select(.type == "portal" or .type == "vector") | .id' "$instances")
+}
+
+backup_node_update() {
+    local index
+    mkdir -p "$WORK_DIR/node-rollback"
+    NODE_ROLLBACK_FILES=("$OPENCTRL_BINARY" "$NOWHERE_BINARY" "$NODE_ENV_FILE"
+        "$NODE_INSTALL_CONFIG" "$NODE_UNIT" "$NODE_CTL" "$NODE_STATE_DIR/openctrl.gob"
+        "$NODE_CERT_DIR/fullchain.pem" "$NODE_CERT_DIR/privkey.pem")
+    for index in "${!NODE_ROLLBACK_FILES[@]}"; do
+        if [[ -f "${NODE_ROLLBACK_FILES[$index]}" ]]; then
+            cp -p "${NODE_ROLLBACK_FILES[$index]}" "$WORK_DIR/node-rollback/$index"
+        fi
+    done
+    NODE_UPDATE_PENDING=1
+}
+
+rollback_node_update() {
+    local index destination
+    NODE_UPDATE_PENDING=0
+    log_warning "节点更新失败，恢复原二进制、实例状态和服务配置。"
+    stop_node_service >/dev/null 2>&1 || true
+    for index in "${!NODE_ROLLBACK_FILES[@]}"; do
+        destination="${NODE_ROLLBACK_FILES[$index]}"
+        if [[ -f "$WORK_DIR/node-rollback/$index" ]]; then
+            cp -p "$WORK_DIR/node-rollback/$index" "$destination" || true
+        else
+            rm -f "$destination" || true
+        fi
+    done
+    if [[ "$NODE_WAS_ACTIVE" -eq 1 ]]; then
+        start_node_service || log_error "原服务恢复启动失败，请检查服务日志。"
+    fi
+}
+
 install_node() {
     local config_prepared="${1:-0}"
     local oc_staged="$WORK_DIR/openctrl"
     local nw_staged="$WORK_DIR/nowhere"
     local oc_version nw_version api_key
-    local had_oc=0 had_nw=0
 
     if [[ "$config_prepared" -eq 0 ]]; then
         prepare_node_config
@@ -2079,6 +2215,20 @@ install_node() {
             "^nowhere-$RUST_ARCH-unknown-linux-musl\\.tar\\.gz$" nowhere "$nw_staged"
     fi
     nw_version="$RELEASE_VERSION"
+    validate_node_versions "$oc_version" "$nw_version"
+    if version_at_least "$nw_version" 2.1.0; then
+        log_warning "Morph 2.1 与 2.0.x 不兼容；morph=1 链路的 Portal、Vector、next 和第三方客户端须同步升级。"
+    fi
+
+    if node_service_is_active; then
+        NODE_WAS_ACTIVE=1
+    fi
+    backup_node_update
+    if [[ "$NODE_WAS_ACTIVE" -eq 1 ]]; then
+        stop_node_service
+        # Capture the final counters persisted during graceful shutdown.
+        backup_node_update
+    fi
 
     setup_node_directories
     install_node_certificates
@@ -2086,11 +2236,6 @@ install_node() {
     write_node_service
     write_node_ctl
 
-    [[ -f "$OPENCTRL_BINARY" ]] && had_oc=1
-    [[ -f "$NOWHERE_BINARY" ]] && had_nw=1
-    if node_service_is_active; then
-        stop_node_service
-    fi
     install_binary_atomic "$oc_staged" "$OPENCTRL_BINARY" root "$ADMIN_GROUP"
     install_binary_atomic "$nw_staged" "$NOWHERE_BINARY" root "$ADMIN_GROUP"
     ln -sfn "$NOWHERE_BINARY" /usr/local/bin/nowhere
@@ -2098,23 +2243,21 @@ install_node() {
 
     if ! start_node_service || ! wait_service_active "$NODE_SERVICE"; then
         show_node_diagnostics >&2 || true
-        [[ "$had_oc" -eq 1 ]] && rollback_binary "$OPENCTRL_BINARY"
-        [[ "$had_nw" -eq 1 ]] && rollback_binary "$NOWHERE_BINARY"
-        restart_node_service >/dev/null 2>&1 || true
         die "OpenCtrl 启动失败。"
     fi
 
     api_key=$(extract_node_api_key) || {
         show_node_diagnostics >&2 || true
-        die "无法从 OpenCtrl 日志读取 API Key。"
+        die "无法从 OpenCtrl 状态文件读取 API Key。"
     }
     if ! probe_node "$api_key"; then
         show_node_diagnostics >&2 || true
-        [[ "$had_oc" -eq 1 ]] && rollback_binary "$OPENCTRL_BINARY"
-        [[ "$had_nw" -eq 1 ]] && rollback_binary "$NOWHERE_BINARY"
-        restart_node_service >/dev/null 2>&1 || true
         die "OpenCtrl API 健康检查失败。"
     fi
+    if version_at_least "$nw_version" 2.1.1; then
+        migrate_node_log_levels "$api_key" || die "旧日志配置迁移失败。"
+    fi
+    NODE_UPDATE_PENDING=0
 
     write_node_endpoint "$api_key"
     open_firewall_port "$NODE_PORT"

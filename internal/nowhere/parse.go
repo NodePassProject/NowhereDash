@@ -500,7 +500,7 @@ func ValidatePortalTunnel(tunnel models.Tunnel) error {
 		logLevel = "info"
 	}
 	switch logLevel {
-	case "none", "debug", "info", "warn", "error", "event":
+	case "none", "debug", "info", "warn", "error":
 	default:
 		return fmt.Errorf("invalid log level")
 	}
@@ -557,11 +557,7 @@ func BuildTunnelURLs(tunnel models.Tunnel) string {
 		query.Set("sni", valueOr(tunnel.Sni, "none"))
 		query.Set("pin", valueOr(tunnel.Pin, "none"))
 	}
-	logLevel := string(tunnel.LogLevel)
-	if logLevel == "" {
-		logLevel = "info"
-	}
-	query.Set("log", logLevel)
+	query.Set("log", string(NormalizeLogLevel(tunnel.LogLevel)))
 	parsed.RawQuery = encodeNativeQuery(query)
 	return parsed.String()
 }
@@ -709,6 +705,7 @@ func (config *TunnelConfig) BuildTunnelConfigURL() string {
 // wildcard address. The local SOCKS listener defaults to
 // 127.0.0.1:1080.
 func BuildVectorURL(tunnel models.Tunnel, portalHost, socksListener string) (string, error) {
+	tunnel.LogLevel = NormalizeLogLevel(tunnel.LogLevel)
 	if err := ValidatePortalTunnel(tunnel); err != nil {
 		return "", err
 	}
@@ -748,10 +745,7 @@ func BuildVectorURL(tunnel models.Tunnel, portalHost, socksListener string) (str
 	setIntQuery(query, "rate", tunnel.Rate, 0)
 	setIntQuery(query, "etar", tunnel.Etar, 0)
 	query.Set("socks", socksListener)
-	query.Set("log", string(tunnel.LogLevel))
-	if tunnel.LogLevel == "" {
-		query.Set("log", "info")
-	}
+	query.Set("log", string(NormalizeLogLevel(tunnel.LogLevel)))
 	parsed.RawQuery = encodeNativeQuery(query)
 	return parsed.String(), nil
 }

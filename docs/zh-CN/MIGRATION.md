@@ -46,6 +46,33 @@ sudo /tmp/nowheredash-install.sh update dash --non-interactive
 
 手动二进制部署时，请先停止服务，替换 `nowheredash` 二进制，再重新启动。保留原工作目录、`.env`、`db/` 和 `logs/`。
 
+## Nowhere 2.0.x 升级至 2.1.1 / OpenCtrl 2.1.0
+
+节点升级入口是 `sudo nowhere-ctl update`，端点页面复制的升级命令也会运行安装器的 `update nowhere`。`openctrl` 是同一节点安装目标的别名；两种写法都会一起下载、校验和替换 OpenCtrl 与 Nowhere。未指定版本时使用各自最新稳定 Release，沿用已有监听地址、API Key、实例配置及元数据。
+
+指定本次验证过的版本组合：
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.1.0 --nowhere-version v2.1.1
+```
+
+Windows 使用 `install.ps1 update nowhere -OpenCtrlVersion v2.1.0 -NowhereVersion v2.1.1 -Yes`。Bash 安装器增加 `jq` 以安全处理实例 JSON；Linux 自动安装，macOS 可先运行 `brew install jq`。
+
+- OpenCtrl 2.1.0 改用 `nowhere.telemetry` IPC，要求支持该接口的 Nowhere（至少 2.0.1）。Nowhere 2.1.1 已不再输出 EVENT，须配合 OpenCtrl 2.1.0 或以上。安装器在停止旧服务前检查这两项版本约束。
+- `log=event` 已移除，支持 `none/debug/info/warn/error`。表单、旧备份导入、Portal/Vector 链接导出会将旧值转换为 `info`；节点安装器通过实例 API 迁移保存的 Portal/Vector URL。修改 URL 会重启对应实例，迁移前已停止的实例会恢复为停止状态。失败时回滚二进制、服务配置和升级前保存的实例状态。
+- `morph=0|1` 参数不变，但 2.1 的 Morph 与 2.0.x 不兼容。启用 Morph 的 Portal、Vector、原生 `next` 及第三方客户端必须同步升级；`morph=0` 不受该兼容性变化影响。
+- 新增环境变量 `NOW_MORPH_TCP_PRELUDE=low7|full8`，默认 `low7`，仅影响主动 TCP 客户端。它不是 URL 参数，无需新增隧道表单字段。
+- 删除环境变量 `NOW_REPORT_INTERVAL`，应从自定义服务配置中移除。`NOW_TELEMETRY_INTERVAL` 默认 `1s`；OpenCtrl 的 SSE 指标仍默认每 5 秒发送一次，状态及用户操作立即推送。
+- TCP/UDP 独立端口、地址族、TLS、rate/etar、SOCKS、next、up/down、mux、sni/pin 的 URL 配置规则沿用 2.0。
+
+流量统计读取 OpenCtrl SSE 的累计 `tcprx/tcptx/udprx/udptx`，与运行日志、日志落盘开关独立。合并推送或重连后仍应按累计差值记账，不能把每次快照再作为新增流量相加。OpenCtrl 2.1.0 保留跨实例进程重启的累计值，显式 reset 后从零继续累计；`mode`、`pool` 固定为零。
+
+OpenCtrl 与它启动的 Nowhere 子进程必须共享用户、临时目录及进程命名空间。安装器中的父子进程满足这些条件；Linux 的 `PrivateTmp=true` 不妨碍它们相互通信。容器部署时应将两者放在同一容器中。TUI 采集器也须进入相同环境；普通宿主机或 sidecar 无法直接读取该 IPC。
+
+证书 SHA-256 指纹改为 Nowhere 的 INFO 日志，但 **OpenCtrl 丢弃子进程 stdout/stderr，不会将指纹转发到 SSE**。面板实时日志来自 IPC 的运行事件、已完成访问及丢失通知。需要固定 pin 时，可使用 `tls=2` 的实际证书文件计算指纹；重新单独启动一个 `tls=1` 实例会生成不同证书，其指纹不能替代已有实例的指纹。
+
+上游依据：[Nowhere 2.1.0](https://github.com/NodePassProject/Nowhere/releases/tag/v2.1.0)、[Nowhere 2.1.1](https://github.com/NodePassProject/Nowhere/releases/tag/v2.1.1)、[OpenCtrl 2.1.0 文档](https://github.com/NodePassProject/OpenCtrl/blob/v2.1.0/docs/master.md)。
+
 ## 从旧面板迁移
 
 包含旧 tunnel/client/server/service 字段的导出文件不能直接导入 NowhereDash。建议按以下流程迁移：

@@ -21,9 +21,21 @@ const {
   parseNextEndpoint,
   validateServiceEndpoint,
   validateSocksEndpoint,
+  normalizePortalLogLevel,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
+
+test("legacy EVENT exports become INFO without changing native credentials or duplicate semantics", () => {
+  const raw = "portal://shared%40key@*/tcp4:2000?next=up%40key@origin.example/udp6:2017&log=%65vent&log=debug&unknown=a+b%2Bc";
+  assert.equal(buildPortalUrl({ commandLine: raw }), raw.replace("log=%65vent", "log=info"));
+  assert.equal(new URL(deriveVectorUrl({commandLine: raw}, {hostname: "entry.example"})).searchParams.get("log"), "info");
+  const none = "portal://key@*:2000?log=none&log=event";
+  assert.equal(buildPortalUrl({commandLine: none}), none);
+  assert.equal(new URL(deriveVectorUrl({commandLine: none}, {hostname: "entry.example"})).searchParams.get("log"), "none");
+  assert.equal(normalizePortalLogLevel("event"), "info");
+  assert.equal(normalizePortalLogLevel("none"), "none");
+});
 
 test("v2 carrier paths preserve ports, families, IPv6 and Morph in Vector exports", () => {
   const url = new URL(

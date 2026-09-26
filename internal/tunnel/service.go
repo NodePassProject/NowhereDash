@@ -91,7 +91,7 @@ func portalFromRequest(req PortalRequest) models.Tunnel {
 		Mux:            stringPointer(req.Mux),
 		Sni:            stringPointer(req.Sni),
 		Pin:            stringPointer(req.Pin),
-		LogLevel:       models.LogLevel(req.LogLevel),
+		LogLevel:       nowhere.NormalizeLogLevel(req.LogLevel),
 		Restart:        &req.Restart,
 		Tags:           req.Tags,
 		Peer:           req.Peer,

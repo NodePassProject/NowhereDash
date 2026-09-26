@@ -29,6 +29,7 @@ import { useTranslation } from "react-i18next";
 
 import { buildApiUrl } from "@/lib/utils";
 import {
+  normalizePortalLogLevel,
   parseNextEndpoint,
   portalServiceEndpoint,
   validateServiceEndpoint,
@@ -263,9 +264,12 @@ export default function SimpleCreateTunnelModal({
             anyFamily: "IPv4 / IPv6",
             automatic: "自动",
             morph: "Morph",
-            morphHint: "同一跳两端须使用相同 Morph 设置；也应用于原生下级隧道",
+            morphHint:
+              "同一跳两端须使用相同 Morph 设置；2.1 与 2.0.x 的 Morph 不兼容，客户端及原生下级隧道须同步升级",
             tls: "TLS 模式",
             log: "日志级别",
+            logHint:
+              "控制 Nowhere 运行日志；流量统计和控制器实时事件独立，不受此项影响。旧 EVENT 配置保存时会转为 INFO。",
             cert: "证书路径",
             key: "私钥路径",
             optional: "可选配置",
@@ -321,9 +325,11 @@ export default function SimpleCreateTunnelModal({
             automatic: "Auto",
             morph: "Morph",
             morphHint:
-              "Both ends of each hop must use the same Morph setting; also applies to the native next hop",
+              "Use the same Morph setting on both ends. Morph in 2.1 is incompatible with 2.0.x; upgrade clients and native next hops together.",
             tls: "TLS mode",
             log: "Log level",
+            logHint:
+              "Controls Nowhere operational logs. Traffic counters and controller events are independent. Legacy EVENT settings are saved as INFO.",
             cert: "Certificate path",
             key: "Private key path",
             optional: "Optional Configuration",
@@ -455,7 +461,7 @@ export default function SimpleCreateTunnelModal({
               tunnel.pin && tunnel.pin.toLowerCase() !== "none"
                 ? tunnel.pin
                 : "",
-            logLevel: tunnel.logLevel ?? "info",
+            logLevel: normalizePortalLogLevel(tunnel.logLevel),
             restart: tunnel.restart ?? true,
             enableLogStore:
               tunnel.enableLogStore ?? tunnel.enable_log_store ?? true,
@@ -928,7 +934,11 @@ export default function SimpleCreateTunnelModal({
                       </>
                     )}
 
-                    <FormField label={copy.log}>
+                    <FormField
+                      label={
+                        <LabelWithHelp help={copy.logHint} label={copy.log} />
+                      }
+                    >
                       <Select
                         aria-label={copy.log}
                         selectedKeys={new Set([form.logLevel])}
@@ -939,16 +949,11 @@ export default function SimpleCreateTunnelModal({
                           )
                         }
                       >
-                        {[
-                          "none",
-                          "debug",
-                          "info",
-                          "warn",
-                          "error",
-                          "event",
-                        ].map((level) => (
-                          <SelectItem key={level}>{level}</SelectItem>
-                        ))}
+                        {["none", "debug", "info", "warn", "error"].map(
+                          (level) => (
+                            <SelectItem key={level}>{level}</SelectItem>
+                          ),
+                        )}
                       </Select>
                     </FormField>
 

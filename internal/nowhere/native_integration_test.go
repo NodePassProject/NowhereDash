@@ -30,7 +30,10 @@ func (output *nativeOutput) Write(data []byte) (int, error) {
 	output.mu.Lock()
 	defer output.mu.Unlock()
 	n, err := output.buffer.Write(data)
-	if strings.Contains(output.buffer.String(), "STATE=READY") {
+	value := output.buffer.String()
+	if strings.Contains(value, "STATE=READY") ||
+		strings.Contains(value, "portal::run: listening on") ||
+		strings.Contains(value, "vector::Vector::run: starting:") {
 		output.once.Do(func() { close(output.ready) })
 	}
 	return n, err
@@ -108,7 +111,7 @@ func nativePortal(t *testing.T, carrier string) models.Tunnel {
 func TestNativeV2URLIntegration(t *testing.T) {
 	binary := os.Getenv("NOWHERE_V2_TEST_BINARY")
 	if binary == "" || testing.Short() {
-		t.Skip("set NOWHERE_V2_TEST_BINARY to the Nowhere v2.0.0 binary")
+		t.Skip("set NOWHERE_V2_TEST_BINARY to a Nowhere 2.x binary")
 	}
 	for _, mode := range []string{"tcp", "udp", "next", "socks"} {
 		t.Run(mode, func(t *testing.T) {

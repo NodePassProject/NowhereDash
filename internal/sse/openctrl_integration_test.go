@@ -3,7 +3,10 @@ package sse
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +21,8 @@ import (
 	"NowhereDash/internal/models"
 	"NowhereDash/internal/nowhere"
 	tunnels "NowhereDash/internal/tunnel"
+
+	"golang.org/x/net/proxy"
 )
 
 type controllerOutput struct {
@@ -183,5 +188,151 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 	}
 	awaitControllerState(t, func() bool {
 		return database.First(&stored, updated.ID).Error == nil && stored.Name == "sse-updated-name"
+	})
+
+	info, err := nowhere.GetInfo(node.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !nowhere.VersionAtLeast(info.Ver, "2.1.0") {
+		return // Older controllers collect metrics from EVENT logs.
+	}
+	t.Run("ipc_metrics_with_log_none", func(t *testing.T) {
+		req.TCPPort, req.UDPPort, req.Morph = &tcp, &disabled, &morph
+		req.Socks, req.LogLevel = "none", models.LogLevelNone
+		updated, err := tunnelService.UpdatePortal(created.ID, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listener := "127.0.0.1:" + controllerFreePort(t)
+		vectorURL, err := nowhere.BuildVectorURL(*updated, "", listener)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vector := exec.Command(runtimeBinary, vectorURL)
+		vector.Dir = t.TempDir()
+		if err := vector.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = vector.Process.Kill(); _ = vector.Wait() })
+		awaitControllerState(t, func() bool {
+			conn, err := net.DialTimeout("tcp", listener, 100*time.Millisecond)
+			if err != nil {
+				return false
+			}
+			_ = conn.Close()
+			return true
+		})
+		content := strings.Repeat("ipc-telemetry-without-event-logs\n", 2048)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != content {
+				t.Errorf("relay request corrupted: length=%d err=%v", len(data), err)
+			}
+			_, _ = io.WriteString(w, content)
+		}))
+		defer target.Close()
+		dialer, err := proxy.SOCKS5("tcp", listener, nil, &net.Dialer{Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := &http.Transport{Dial: dialer.Dial, DisableKeepAlives: true}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+		transfer := func() {
+			t.Helper()
+			// Controller restart is asynchronous; wait for the replacement
+			// listener and Vector's transport reconnection without reading logs.
+			awaitControllerState(t, func() bool {
+				response, err := client.Post(target.URL, "text/plain", strings.NewReader(content))
+				if err != nil {
+					return false
+				}
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if err != nil || string(body) != content {
+					t.Fatalf("relay response corrupted: length=%d err=%v", len(body), err)
+				}
+				return true
+			})
+		}
+		awaitTraffic := func(minimum int64) {
+			t.Helper()
+			awaitControllerState(t, func() bool {
+				stored = models.Tunnel{}
+				return database.First(&stored, updated.ID).Error == nil &&
+					stored.TCPRx >= minimum && stored.TCPTx >= minimum && stored.LogLevel == models.LogLevelNone
+			})
+		}
+		transfer()
+		awaitTraffic(int64(len(content)))
+		beforeRestart := stored.TCPRx + stored.TCPTx
+		if err := tunnelService.ControlTunnel(tunnels.TunnelActionRequest{InstanceID: *updated.InstanceID, Action: "restart"}); err != nil {
+			t.Fatal(err)
+		}
+		awaitControllerState(t, func() bool {
+			instance, err := nowhere.GetInstance(node.ID, *updated.InstanceID)
+			return err == nil && instance.Status == "running" && instance.TCPRx+instance.TCPTx >= beforeRestart
+		})
+		transfer()
+		awaitTraffic(int64(2 * len(content)))
+		beforeReset := stored.TCPRx + stored.TCPTx
+		if err := tunnelService.ResetTunnelTrafficByInstanceID(*updated.InstanceID); err != nil {
+			t.Fatal(err)
+		}
+		awaitControllerState(t, func() bool {
+			stored = models.Tunnel{}
+			return database.First(&stored, updated.ID).Error == nil && stored.TCPRx == 0 && stored.TCPTx == 0
+		})
+		transfer()
+		awaitTraffic(int64(len(content)))
+		var billed models.Endpoint
+		awaitControllerState(t, func() bool {
+			return database.First(&billed, node.ID).Error == nil && billed.TrafficTotal >= beforeReset+stored.TCPRx+stored.TCPTx
+		})
+	})
+	t.Run("installer_migrates_legacy_log_urls", func(t *testing.T) {
+		if _, err := exec.LookPath("bash"); err != nil {
+			t.Skip("Bash installer integration requires bash and jq")
+		}
+		if _, err := exec.LookPath("jq"); err != nil {
+			t.Skip("Bash installer integration requires jq")
+		}
+		legacyURL := "portal://legacy%40key@127.0.0.1/tcp4:" + controllerFreePort(t) + "?log=%65vent&next=up%40key@127.0.0.1/udp4:3017"
+		legacy, err := nowhere.CreateInstance(node.ID, legacyURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = nowhere.DeleteInstance(node.ID, legacy.ID) })
+		awaitControllerState(t, func() bool {
+			remote, err := nowhere.GetInstance(node.ID, legacy.ID)
+			return err == nil && remote.Status == "error"
+		})
+		if _, err := nowhere.RenameInstance(node.ID, legacy.ID, "preserve-during-upgrade"); err != nil {
+			t.Fatal(err)
+		}
+		installer, err := filepath.Abs("../../scripts/install.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		migration := exec.Command("bash", "-c", `source "$TEST_INSTALLER"
+NODE_PORT="$TEST_PORT"
+NODE_LISTEN_HOST=127.0.0.1
+NODE_TLS=0
+NODE_STATE_DIR="$TEST_STATE_DIR"
+NODE_API_KEY_FILE="$TEST_STATE_DIR/unused-key-cache"
+make_work_dir
+[[ "$(extract_node_api_key)" == "$TEST_API_KEY" ]]
+migrate_node_log_levels "$TEST_API_KEY"`)
+		migration.Dir = t.TempDir()
+		migration.Env = append(os.Environ(), "DEBUG=0", "TEST_INSTALLER="+installer, "TEST_PORT="+port, "TEST_API_KEY="+apiKey, "TEST_STATE_DIR="+filepath.Join(directory, "gob"))
+		if output, err := migration.CombinedOutput(); err != nil {
+			t.Fatalf("installer migration failed: %v\n%s", err, output)
+		}
+		awaitControllerState(t, func() bool {
+			remote, err := nowhere.GetInstance(node.ID, legacy.ID)
+			return err == nil && remote.Status == "running" && remote.URL == strings.Replace(legacyURL, "log=%65vent", "log=info", 1) &&
+				remote.Alias != nil && *remote.Alias == "preserve-during-upgrade"
+		})
 	})
 }

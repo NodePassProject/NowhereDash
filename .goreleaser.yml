@@ -146,7 +146,15 @@ release:
   header: |
     ## NowhereDash {{ .Version }}
 
-    NowhereDash is the new Portal-only dashboard for managing Nowhere nodes through OpenCtrl. It ships as a single Go binary with an embedded React web UI, first-run setup, SQLite/PostgreSQL support, endpoint management, Portal editing, subscriptions, telemetry, and self-update workflows.
+    This release updates NowhereDash for Nowhere 2.1.1 and OpenCtrl 2.1.0.
+
+    - Migrate legacy `log=event` to `log=info` across tunnel forms, Portal/Vector imports and exports, and node upgrades.
+    - Harden paired OpenCtrl/Nowhere upgrades with version compatibility checks, API key validation, and rollback of binaries, configuration, and state.
+    - Expand regression coverage for IPC-backed SSE metrics and cumulative traffic accounting, including disabled logging, process restarts, and counter resets.
+
+    Telemetry remains independent of operational logs, with 1-second IPC snapshots and 5-second SSE metrics by default.
+
+    **Upgrade note:** Nowhere 2.1 Morph is incompatible with 2.0.x. Upgrade all Morph-enabled clients, peers, and next hops together.
 
   footer: |
 
