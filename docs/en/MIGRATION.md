@@ -4,6 +4,72 @@ English | [简体中文](../zh-CN/MIGRATION.md)
 
 NowhereDash is a Portal-only dashboard for Nowhere managed through OpenCtrl. Legacy dashboard data that describes NodePass tunnels, client/server instances, or service assembly records is not compatible with the NowhereDash schema.
 
+## Nowhere 3.6.2 / OpenCtrl 2.2.1
+
+NowhereDash supports the latest 3.6.x release, **3.6.2**, with OpenCtrl **2.2.1**. Installation continues directly without compatibility prechecks, while retaining backup, API health checks, and rollback.
+
+- Portal forms, entities, API requests, URL parsing, SSE synchronization, subscriptions, and Vector exports now include `grade=core|full` and `cipher=aes|chacha`. The defaults are `morph=1&grade=core&cipher=aes`. Explicit choices are preserved; disabled Morph emits only `morph=0`, without grade or cipher. Invalid grade/cipher values are rejected even when masking is disabled, matching the runtime.
+- Generated share links explicitly include `net`, `morph`, and, when enabled, `grade` and `cipher`, following the 3.6.2 configuration specification. Client-import wrappers preserve these parameters.
+- Portal backup format **6** includes grade/cipher. Formats 2–5 remain readable; absent fields use current runtime defaults. No keys or stored profiles are silently replaced.
+- The 3.6 UDP Socket Extension carries destination/source addresses within each datagram, allowing one SOCKS5 UDP association to reach multiple destinations. The UDP format differs from 3.5.x, including Portal–Egress forwarding. Datagram traffic counters include address bytes as well as payload, so do not subtract address overhead from telemetry accounting.
+- 3.6.1 restores per-flow Direct UDP endpoint caching; 3.6.2 fixes GRO tails, TLS UDP flushing, QUIC draining/flow cleanup, malformed addressed datagrams, Linux accept handling, and CLI shutdown. These require no extra dashboard parameters.
+- OpenCtrl remains 2.2.1. Its API and cumulative IPC telemetry fields are unchanged; log parsing is not used for traffic accounting.
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.2.1 --nowhere-version v3.6.2
+```
+
+Windows: `install.ps1 update nowhere -OpenCtrlVersion v2.2.1 -NowhereVersion v3.6.2 -Yes`.
+
+Sources: [3.6.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.6.0), [3.6.1](https://github.com/NodePassProject/Nowhere/releases/tag/v3.6.1), [3.6.2](https://github.com/NodePassProject/Nowhere/releases/tag/v3.6.2), [configuration](https://github.com/NodePassProject/Nowhere/blob/v3.6.2/docs/configuration.md).
+
+## Historical: Nowhere 3.3.0 / OpenCtrl 2.2.1
+
+The latest verified pair is Nowhere **3.3.0** and OpenCtrl **2.2.1**. The installer upgrades both components directly to their latest stable releases by default, without legacy-instance or version-pair compatibility gates. Backups, API health checks, and failure rollback remain enabled. Existing 3.x Shared Keys and supported service URL parameters remain valid; no new database fields or backup version are required beyond the NW3 adaptation below. The telemetry IPC contract is unchanged.
+
+- **TLS Egress:** `out=egress` now accepts Egress on any enabled TCP/TLS or UDP/QUIC listener. A TCP-only Portal is valid. Source bindings (`dial`, `dial4`, `dial6`, including explicit `auto`) remain forbidden in this mode. Upgrade both Portal and Egress to 3.3+ before using TLS Egress, and select the Egress carrier explicitly: `egress://KEY@relay.example/tcp:2000`. A compact Egress endpoint `HOST:PORT` still selects QUIC.
+- **Multiple exits:** the runtime selects registered TLS/QUIC Egress connections through a unified FIFO registry. Hydra maintains a TLS standby pool; this is not a new Portal URL option. Missing exits wait within the Flow setup deadline. There is no carrier fallback, Flow migration, or automatic retry after selection.
+- **Morph TCP compatibility:** upgrade native Vector to 3.1+ (or third-party clients with Authenticated Prelude support) **before** upgrading Portal to 3.2+. Portal 3.2+ rejects the old unauthenticated Prelude. Shared Keys, `morph=0|1`, ALPN `nw3`, and existing share links are unchanged.
+- **Morph UDP Prelude:** 3.3 sends one additional 12-byte datagram per Morph-enabled client socket before QUIC traffic. `NOW_MORPH_UDP_PRELUDE=fade|full8|low7` defaults to `fade`. TCP Prelude remains separately configured by `NOW_MORPH_TCP_PRELUDE`.
+- **Runtime settings:** the default handshake timeout is derived from the Shared Key (3–30 seconds); `NOW_HANDSHAKE_TIMEOUT` remains an explicit override. Invalid timeout, buffer, queue, and applicable Prelude settings can now stop startup. Remove obsolete `NOW_UDP_DATA_BUF_SIZE`. Optional local pool limits `NOW_EGRESS_TLS_POOL_MAX` and `NOW_PORTAL_TLS_IDLE_MAX` both default to 128. These are runtime environment settings, not URL/form fields.
+- **SSE and accounting:** OpenCtrl remains at 2.2.1, with the same `/api/v2` interface and cumulative IPC counters. Traffic must continue to be accounted independently of logs, connection retries, and Prelude policy.
+
+After upgrading compatible clients and backing up node state:
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.2.1 --nowhere-version v3.3.0
+```
+
+Windows: `install.ps1 update nowhere -OpenCtrlVersion v2.2.1 -NowhereVersion v3.3.0 -Yes`.
+
+References: [3.1.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.1.0), [3.2.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.2.0), [3.3.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.3.0), [3.3 configuration](https://github.com/NodePassProject/Nowhere/blob/v3.3.0/docs/configuration.md).
+
+## Historical: Nowhere 3.0.1 / OpenCtrl 2.2.1
+
+Nowhere 3 is incompatible with every 2.x peer, including connections with Morph disabled. Upgrade all peers together. OpenCtrl 2.2+ requires Nowhere 3+; the installer rejects mismatched pairs before stopping the service.
+
+- Shared keys must contain exactly 32 lowercase hexadecimal characters. Generate a new key deliberately and distribute the same key to all peers. Existing saved keys are never silently replaced.
+- Portal uses `out=direct`, `out=egress`, or `out=[USER:PASS@]HOST:PORT`. Migrate old `next` routes to the new Egress topology; migrate outbound `socks` to `out`. Active legacy routes are rejected on import/export rather than silently becoming direct connections.
+- `dial` is mutually exclusive with `dial4`/`dial6`. `out=egress` requires a QUIC listener and forbids explicit source bindings, including `auto`.
+- Morph defaults to `1`; ALPN is fixed at `nw3`. Removed Portal options include `up`, `down`, `mux`, `sni`, `pin`, and `log`. Vector selects one TCP or QUIC endpoint and uses `in` for its local SOCKS listener.
+- Subscriptions publish compact `nowhere://KEY@HOST:PORT?net=tcp|udp&morph=1` links with separate entries for each transport. Backup format 5 includes `out`, `dial4`, and `dial6`; older backups must still pass current runtime validation.
+- TLS validates the CA and hostname unless an exact SHA-256 pin is provided. The Vector export dialog accepts a trusted fingerprint for self-signed certificates. Ephemeral certificates change when the Portal restarts; use a fixed `tls=2` certificate for stable pins.
+- OpenCtrl continues to expose `/api/v2`. Its reserved `config` field is empty, so the command URL is authoritative. An explicitly empty config clears stale expanded settings; a missing config preserves saved data.
+- OpenCtrl 2.2 publishes SSE metrics every **one second** by default and forwards raw child stdout/stderr, including certificate fingerprints. Traffic accounting remains based on cumulative IPC counters, independently of logs. Process startup does not imply IPC readiness.
+- Nowhere 3.0.1 defaults `NOW_MORPH_TCP_PRELUDE` to `fade`; `full8` and `low7` remain local environment options.
+
+The installer upgrades binaries directly without inspecting legacy instances for compatibility. It preserves saved configuration and keys, backs up controller state, checks the upgraded API, and restores the prior deployment if the upgrade fails its health check.
+
+For compatible configurations:
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.2.1 --nowhere-version v3.0.1
+```
+
+Windows: `install.ps1 update nowhere -OpenCtrlVersion v2.2.1 -NowhereVersion v3.0.1 -Yes`.
+
+Sources: [Nowhere v3.0.1](https://github.com/NodePassProject/Nowhere/releases/tag/v3.0.1), [OpenCtrl v2.2.1](https://github.com/NodePassProject/OpenCtrl/releases/tag/v2.2.1).
+
 ## Before Upgrading
 
 1. Open NowhereDash and export Portal-only backups from the data/import-export page if available.
@@ -46,7 +112,7 @@ sudo /tmp/nowheredash-install.sh update dash --non-interactive
 
 For a manual binary deployment, stop the service, replace the `nowheredash` binary, then start it again. Keep the existing working directory, `.env`, `db/`, and `logs/`.
 
-## Nowhere 2.0.x to 2.1.1 / OpenCtrl 2.1.0
+## Historical: Nowhere 2.0.x to 2.1.1 / OpenCtrl 2.1.0
 
 `sudo nowhere-ctl update` and the endpoint page's upgrade command both invoke the node installer. The `openctrl` target is an alias for `nowhere`: both update the controller and runtime together, verify downloads, and retain the API key, instance configuration, metadata, and listener settings. Without version arguments, each component uses its latest stable release.
 

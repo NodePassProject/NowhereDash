@@ -1,3 +1,4 @@
+import { useManagement } from "@/components/providers/management-provider";
 import type { PortalTunnel } from "@/lib/types/portal";
 
 import {
@@ -8,6 +9,10 @@ import {
   Chip,
   DatePicker,
   Divider,
+  Dropdown,
+  DropdownTrigger,
+  DropdownMenu,
+  DropdownItem,
   Modal,
   ModalBody,
   ModalContent,
@@ -41,6 +46,7 @@ import { FullscreenChartModal } from "./fullscreen-chart-modal";
 import PortalVectorQrModal from "@/components/tunnels/portal-vector-qr-modal";
 import PortalTagModal from "@/components/tunnels/portal-tag-modal";
 import SimpleCreateTunnelModal from "@/components/tunnels/simple-create-tunnel-modal";
+import NetworkTopologyCard from "@/components/tunnels/network-topology-card";
 import { useSettings } from "@/components/providers/settings-provider";
 import { ConnectionsChart } from "@/components/ui/connections-chart";
 import { DetailedTrafficChart } from "@/components/ui/detailed-traffic-chart";
@@ -254,6 +260,7 @@ export default function TunnelDetailPage() {
   const [searchParams] = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const { i18n } = useTranslation();
+  const { mode: managementMode } = useManagement();
   const zh = i18n.language.startsWith("zh");
   const [detail, setDetail] = useState<DetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -262,6 +269,20 @@ export default function TunnelDetailPage() {
     "start" | "stop" | "restart" | null
   >(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [realtimeCharts, setRealtimeCharts] = useState(
+    () =>
+      window.localStorage.getItem("tunnel-detail-realtime-charts") === "true",
+  );
+  const toggleRealtimeCharts = () =>
+    setRealtimeCharts((current) => {
+      const next = !current;
+      window.localStorage.setItem(
+        "tunnel-detail-realtime-charts",
+        String(next),
+      );
+      return next;
+    });
+  const [infoExpanded, setInfoExpanded] = useState(true);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -292,6 +313,10 @@ export default function TunnelDetailPage() {
             error: "异常",
             offline: "离线",
             edit: "编辑隧道",
+            more: "更多",
+            importSubscription: "导入订阅",
+            collapseInfo: "折叠隧道信息",
+            expandInfo: "展开隧道信息",
             start: "启动",
             stop: "停止",
             restart: "重启",
@@ -390,6 +415,10 @@ export default function TunnelDetailPage() {
             error: "Error",
             offline: "Offline",
             edit: "Edit Tunnel",
+            more: "More",
+            importSubscription: "Import to client",
+            collapseInfo: "Collapse tunnel information",
+            expandInfo: "Expand tunnel information",
             start: "Start",
             stop: "Stop",
             restart: "Restart",
@@ -834,6 +863,10 @@ export default function TunnelDetailPage() {
             resetting={resetting}
             text={copy}
             onDelete={() => setDeleteOpen(true)}
+            onEdit={() => setEditOpen(true)}
+            onImportSubscription={() => setQrOpen(true)}
+            realtimeCharts={realtimeCharts}
+            onToggleRealtime={toggleRealtimeCharts}
             onRefresh={() => void handleRefresh()}
             onReset={() => setResetOpen(true)}
             onRun={(action) => void runAction(action)}
@@ -843,23 +876,29 @@ export default function TunnelDetailPage() {
             isRunning={isRunning}
             metricsLoading={metricsLoading}
             refreshing={refreshing}
+            resetting={resetting}
             text={copy}
             onDelete={() => setDeleteOpen(true)}
+            onEdit={() => setEditOpen(true)}
+            onImportSubscription={() => setQrOpen(true)}
+            realtimeCharts={realtimeCharts}
+            onToggleRealtime={toggleRealtimeCharts}
+            onReset={() => setResetOpen(true)}
             onRefresh={() => void handleRefresh()}
             onRun={(action) => void runAction(action)}
           />
         </div>
 
-        {settings.isExperimentalMode && (
+        {realtimeCharts && (
           <div className="mb-4">
             <TunnelStatsCharts
               instanceId={tunnel.instanceId}
-              isExperimentalMode={settings.isExperimentalMode}
+              enabled={realtimeCharts}
             />
           </div>
         )}
 
-        {!settings.isExperimentalMode && (
+        {!realtimeCharts && (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <PortalStatsCard
               icon="lucide:activity"
@@ -916,21 +955,71 @@ export default function TunnelDetailPage() {
         )}
 
         <Card className="p-2">
-          <CardHeader className="flex items-center justify-between pb-0">
-            <h2 className="text-lg font-semibold">{copy.portalInfo}</h2>
-            <Tooltip content={copy.edit} placement="top">
+          <CardHeader
+            className={`flex items-center justify-between gap-3 ${infoExpanded ? "pb-0" : ""}`}
+          >
+            <h2 className="shrink-0 text-base font-semibold">
+              {copy.portalInfo}
+            </h2>
+            {!infoExpanded && (
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-default-600">
+                <span
+                  className="max-w-full truncate font-mono"
+                  title={displayedListenAddress}
+                  aria-label={`${copy.listen}: ${displayedListenAddress}`}
+                >
+                  {displayedListenAddress}
+                </span>
+                <Chip size="sm" variant="flat" color="primary">
+                  {portalNetworkLabel(tunnel) === "TCP + UDP"
+                    ? "Mix"
+                    : portalNetworkLabel(tunnel)}
+                </Chip>
+                <Chip
+                  size="sm"
+                  variant="flat"
+                  color={tunnel.tlsMode === "2" ? "secondary" : "success"}
+                >
+                  {tunnel.tlsMode === "2"
+                    ? zh
+                      ? "TLS 2 · 自定义"
+                      : "TLS 2 · Custom"
+                    : zh
+                      ? "TLS 1 · 自签"
+                      : "TLS 1 · Self-signed"}
+                </Chip>
+                {tunnel.out && tunnel.out !== "direct" && (
+                  <Chip size="sm" variant="flat">
+                    {tunnel.out === "egress" ? "Egress" : "SOCKS5"}
+                  </Chip>
+                )}
+              </div>
+            )}
+            <Tooltip
+              content={infoExpanded ? copy.collapseInfo : copy.expandInfo}
+              placement="top"
+            >
               <Button
                 isIconOnly
-                aria-label={copy.edit}
+                aria-label={infoExpanded ? copy.collapseInfo : copy.expandInfo}
+                aria-expanded={infoExpanded}
+                aria-controls="tunnel-information-body"
                 size="sm"
                 variant="light"
-                onPress={() => setEditOpen(true)}
+                onPress={() => setInfoExpanded((value) => !value)}
               >
-                <Icon icon="lucide:pencil" width={16} />
+                <Icon
+                  icon="lucide:chevron-down"
+                  className={infoExpanded ? "rotate-180" : ""}
+                  width={16}
+                />
               </Button>
             </Tooltip>
           </CardHeader>
-          <CardBody>
+          <CardBody
+            id="tunnel-information-body"
+            className={infoExpanded ? "" : "hidden"}
+          >
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4 lg:grid-cols-4">
                 <CellValue
@@ -942,13 +1031,15 @@ export default function TunnelDetailPage() {
                     </span>
                   }
                 />
-                <CellValue
-                  icon={<InfoIcon icon="lucide:server-cog" />}
-                  label={copy.endpoint}
-                  value={
-                    <span className="block truncate">{endpoint.name}</span>
-                  }
-                />
+                {managementMode !== "local" && (
+                  <CellValue
+                    icon={<InfoIcon icon="lucide:server-cog" />}
+                    label={copy.endpoint}
+                    value={
+                      <span className="block truncate">{endpoint.name}</span>
+                    }
+                  />
+                )}
                 <CellValue
                   icon={<InfoIcon icon="lucide:radio-tower" />}
                   label={copy.listen}
@@ -1016,15 +1107,6 @@ export default function TunnelDetailPage() {
                     </Chip>
                   }
                 />
-                <CellValue
-                  icon={<InfoIcon icon="lucide:file-text" />}
-                  label={copy.logLevel}
-                  value={
-                    <Chip size="sm" variant="flat">
-                      {valueOrDefault(tunnel.logLevel, "info").toUpperCase()}
-                    </Chip>
-                  }
-                />
                 {tunnel.tlsMode === "2" && (
                   <>
                     <CellValue
@@ -1056,7 +1138,11 @@ export default function TunnelDetailPage() {
                   label={copy.outbound}
                   value={
                     <span className="block truncate font-mono text-sm">
-                      {valueOrDefault(tunnel.dial, "auto")}
+                      {tunnel.out === "egress"
+                        ? "-"
+                        : tunnel.dial4 || tunnel.dial6
+                          ? `IPv4: ${tunnel.dial4 || "auto"} / IPv6: ${tunnel.dial6 || "auto"}`
+                          : valueOrDefault(tunnel.dial, "auto")}
                     </span>
                   }
                 />
@@ -1065,7 +1151,7 @@ export default function TunnelDetailPage() {
                   label="ALPN"
                   value={
                     <span className="block truncate font-mono text-sm">
-                      nw2
+                      {tunnel.alpn || "nw3"}
                     </span>
                   }
                 />
@@ -1073,10 +1159,8 @@ export default function TunnelDetailPage() {
                   icon={<InfoIcon icon="lucide:shield" />}
                   label="Morph"
                   value={
-                    tunnel.morph === "1"
-                      ? zh
-                        ? "启用"
-                        : "On"
+                    tunnel.morph !== "0"
+                      ? `${tunnel.grade || "core"} / ${tunnel.cipher || "aes"}`
                       : zh
                         ? "关闭"
                         : "Off"
@@ -1101,67 +1185,19 @@ export default function TunnelDetailPage() {
                   }
                 />
                 <CellValue
-                  icon={<InfoIcon icon="lucide:shield" />}
-                  label="Next SNI"
-                  value={
-                    <span className="block truncate font-mono text-sm">
-                      {valueOrDefault(tunnel.sni)}
-                    </span>
-                  }
-                />
-                <CellValue
                   icon={<InfoIcon icon="lucide:waypoints" />}
-                  label={copy.socks}
-                  value={
-                    <span className="block truncate font-mono text-sm">
-                      {valueOrDefault(tunnel.socks)}
-                    </span>
-                  }
-                />
-                <CellValue
-                  icon={<InfoIcon icon="lucide:route" />}
-                  label={zh ? "下级隧道" : "Next Portal"}
+                  label={zh ? "出口" : "Exit"}
                   value={
                     <span className="block break-all font-mono text-sm">
                       {maskAddress(
-                        tunnel.next?.slice(tunnel.next.lastIndexOf("@") + 1) ||
-                          "none",
+                        (tunnel.out || "direct").slice(
+                          (tunnel.out || "").lastIndexOf("@") + 1,
+                        ),
                         settings.isPrivacyMode,
                       )}
                     </span>
                   }
                 />
-                {tunnel.next && tunnel.next !== "none" && (
-                  <>
-                    <CellValue
-                      icon={<InfoIcon icon="lucide:network" />}
-                      label={zh ? "下级上行 / 下行" : "Next up / down"}
-                      value={`${tunnel.up || "tcp"} / ${tunnel.down || "tcp"}`}
-                    />
-                    <CellValue
-                      icon={<InfoIcon icon="lucide:network" />}
-                      label="Next TLS Mux"
-                      value={
-                        tunnel.mux === "1"
-                          ? zh
-                            ? "启用"
-                            : "On"
-                          : zh
-                            ? "关闭"
-                            : "Off"
-                      }
-                    />
-                    <CellValue
-                      icon={<InfoIcon icon="lucide:shield" />}
-                      label="Next SHA-256"
-                      value={
-                        <span className="break-all font-mono text-xs">
-                          {tunnel.pin || "none"}
-                        </span>
-                      }
-                    />
-                  </>
-                )}
                 <CellValue
                   icon={<InfoIcon icon="lucide:rotate-ccw" />}
                   label={copy.autoRestart}
@@ -1265,6 +1301,8 @@ export default function TunnelDetailPage() {
           </CardBody>
         </Card>
 
+        <NetworkTopologyCard tunnelId={tunnel.id} />
+
         <Card className="p-4">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="overflow-x-auto">
@@ -1322,13 +1360,13 @@ export default function TunnelDetailPage() {
             </div>
           </div>
 
-          <div className="h-[200px]">
+          <div className="h-[360px]">
             {selectedStatsTab === "traffic" && (
               <DetailedTrafficChart
                 className="h-full w-full"
                 data={chartData.detailedTraffic}
                 error={metricsError || undefined}
-                height={200}
+                height={360}
                 loading={metricsLoading && !metricsData}
               />
             )}
@@ -1337,7 +1375,7 @@ export default function TunnelDetailPage() {
                 className="h-full w-full"
                 data={chartData.speed}
                 error={metricsError || undefined}
-                height={200}
+                height={360}
                 loading={metricsLoading && !metricsData}
               />
             )}
@@ -1346,7 +1384,7 @@ export default function TunnelDetailPage() {
                 className="h-full w-full"
                 data={chartData.latency}
                 error={metricsError || undefined}
-                height={200}
+                height={360}
                 loading={metricsLoading && !metricsData}
               />
             )}
@@ -1355,7 +1393,7 @@ export default function TunnelDetailPage() {
                 className="h-full w-full"
                 data={chartData.connections}
                 error={metricsError || undefined}
-                height={200}
+                height={360}
                 loading={metricsLoading && !metricsData}
               />
             )}
@@ -1371,7 +1409,7 @@ export default function TunnelDetailPage() {
                   icon="lucide:terminal"
                   width={18}
                 />
-                <h2 className="text-lg font-semibold">{copy.logs}</h2>
+                <h2 className="text-base font-semibold">{copy.logs}</h2>
               </div>
               <div className="flex items-center gap-2 sm:hidden">
                 <span className="text-xs text-default-600">
@@ -1646,6 +1684,9 @@ export default function TunnelDetailPage() {
 }
 
 type ActionCopy = {
+  importSubscription: string;
+  edit: string;
+  more: string;
   start: string;
   stop: string;
   restart: string;
@@ -1655,6 +1696,8 @@ type ActionCopy = {
 };
 
 type ActionProps = {
+  realtimeCharts: boolean;
+  onToggleRealtime: () => void;
   actionPending: "start" | "stop" | "restart" | null;
   isRunning: boolean;
   metricsLoading: boolean;
@@ -1662,6 +1705,8 @@ type ActionProps = {
   resetting?: boolean;
   text: ActionCopy;
   onDelete: () => void;
+  onEdit: () => void;
+  onImportSubscription: () => void;
   onRefresh: () => void;
   onReset?: () => void;
   onRun: (action: "start" | "stop" | "restart") => void;
@@ -1685,17 +1730,23 @@ function MobileActions(props: ActionProps) {
 
 function ActionButtons({
   actionPending,
+  realtimeCharts,
+  onToggleRealtime,
   isRunning,
   metricsLoading,
   refreshing,
   resetting = false,
   text,
   onDelete,
+  onEdit,
+  onImportSubscription,
   onRefresh,
   onReset,
   onRun,
   compact = false,
 }: ActionProps & { compact?: boolean }) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const size = compact ? "sm" : "md";
   const iconSize = compact ? 15 : 17;
 
@@ -1739,18 +1790,6 @@ function ActionButtons({
       >
         {text.delete}
       </Button>
-      {!compact && onReset && (
-        <Button
-          className="shrink-0"
-          color="secondary"
-          isLoading={resetting}
-          startContent={<Icon icon="lucide:rotate-ccw" width={iconSize} />}
-          variant="flat"
-          onPress={onReset}
-        >
-          {text.reset}
-        </Button>
-      )}
       <Button
         className="shrink-0"
         isLoading={refreshing || metricsLoading}
@@ -1761,6 +1800,60 @@ function ActionButtons({
       >
         {text.refresh}
       </Button>
+      <Dropdown placement="bottom-end">
+        <DropdownTrigger>
+          <Button
+            className="shrink-0"
+            size={size}
+            variant="flat"
+            startContent={<Icon icon="lucide:ellipsis" width={iconSize} />}
+          >
+            {text.more}
+          </Button>
+        </DropdownTrigger>
+        <DropdownMenu
+          aria-label={text.more}
+          disabledKeys={resetting ? ["reset"] : []}
+          onAction={(key) => {
+            if (key === "edit") onEdit();
+            else if (key === "subscription") onImportSubscription();
+            else if (key === "realtime") onToggleRealtime();
+            else if (key === "reset") onReset?.();
+          }}
+        >
+          <DropdownItem
+            key="edit"
+            startContent={<Icon icon="lucide:pencil" width={16} />}
+          >
+            {text.edit}
+          </DropdownItem>
+          <DropdownItem
+            key="reset"
+            startContent={<Icon icon="lucide:rotate-ccw" width={16} />}
+          >
+            {text.reset}
+          </DropdownItem>
+          <DropdownItem
+            key="realtime"
+            startContent={
+              <Icon icon="lucide:chart-no-axes-combined" width={16} />
+            }
+            endContent={
+              realtimeCharts ? (
+                <Icon icon="lucide:check" width={15} />
+              ) : undefined
+            }
+          >
+            {zh ? "实时图表" : "Realtime charts"}
+          </DropdownItem>
+          <DropdownItem
+            key="subscription"
+            startContent={<Icon icon="lucide:list-plus" width={16} />}
+          >
+            {text.importSubscription}
+          </DropdownItem>
+        </DropdownMenu>
+      </Dropdown>
     </>
   );
 }

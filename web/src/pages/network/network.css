@@ -1,0 +1,87 @@
+.network-workspace {
+  display: grid;
+  grid-template-columns: 220px minmax(300px, 1fr) 280px;
+  min-height: 620px;
+}
+.network-canvas {
+  height: 640px;
+  background: hsl(var(--heroui-content1));
+}
+.network-heading {
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: hsl(var(--heroui-default-500));
+}
+.network-node {
+  width: 260px;
+  font-size: 14px;
+}
+.network-node .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  background: hsl(var(--heroui-primary));
+  border: 2px solid hsl(var(--heroui-content1));
+}
+.network-page .react-flow__controls {
+  border: 0;
+  box-shadow: var(--heroui-box-shadow-small);
+  border-radius: var(--heroui-radius-medium);
+  overflow: hidden;
+}
+.network-page .react-flow__controls button {
+  width: 30px;
+  height: 30px;
+  background: hsl(var(--heroui-content2));
+  color: hsl(var(--heroui-default-600));
+  border-color: hsl(var(--heroui-divider));
+}
+.network-page .react-flow__controls svg {
+  fill: currentColor;
+  width: 14px;
+  height: 14px;
+}
+.network-page .react-flow__minimap {
+  width: 140px;
+  height: 90px;
+  background: hsl(var(--heroui-content2));
+  border: 0;
+  border-radius: var(--heroui-radius-medium);
+  overflow: hidden;
+}
+.network-page .react-flow__node:focus-visible .network-node > section {
+  outline: 2px solid hsl(var(--heroui-focus));
+  outline-offset: 3px;
+}
+@media (max-width: 1150px) {
+  .network-workspace {
+    grid-template-columns: 190px minmax(300px, 1fr);
+  }
+  .network-inspector {
+    grid-column: 1/-1;
+    border-left: 0;
+    border-top: 1px solid hsl(var(--heroui-divider));
+  }
+  .network-canvas {
+    height: 560px;
+  }
+}
+@media (max-width: 640px) {
+  .network-workspace {
+    display: flex;
+    flex-direction: column;
+  }
+  .network-library {
+    border-right: 0;
+    border-bottom: 1px solid hsl(var(--heroui-divider));
+    max-height: 300px;
+    overflow: auto;
+  }
+  .network-canvas {
+    height: 460px;
+    min-height: 460px;
+  }
+  .network-page .react-flow__minimap {
+    display: none;
+  }
+}

@@ -1,3 +1,4 @@
+import { useManagement } from "@/components/providers/management-provider";
 import {
   Button,
   Card,
@@ -32,12 +33,20 @@ import { useSettings } from "@/components/providers/settings-provider";
 import { useAuth } from "@/components/auth/auth-provider";
 
 // IP脱敏动画组件
-const IPMaskingDemo = ({ isPrivacyMode, t }: { isPrivacyMode: boolean; t: any }) => {
+const IPMaskingDemo = ({
+  isPrivacyMode,
+  t,
+}: {
+  isPrivacyMode: boolean;
+  t: any;
+}) => {
   return (
     <div className="relative h-24 bg-default-100 rounded-lg p-4 overflow-hidden">
       <div className="flex items-center justify-center h-full">
         <div className="text-center">
-          <p className="text-xs text-default-500 mb-2">{t("step3.privacyMode.demoLabel")}</p>
+          <p className="text-xs text-default-500 mb-2">
+            {t("step3.privacyMode.demoLabel")}
+          </p>
           <motion.div className="font-mono text-lg font-semibold">
             <AnimatePresence mode="wait">
               {!isPrivacyMode ? (
@@ -170,7 +179,9 @@ const StepIndicator = ({
 
 export default function SetupGuidePage() {
   const navigate = useNavigate();
-  const { settings, updateTheme, updateLanguage, updateSettings } = useSettings();
+  const { mode: managementMode } = useManagement();
+  const { settings, updateTheme, updateLanguage, updateSettings } =
+    useSettings();
   const { t } = useTranslation("setup-guide");
   const { setUserDirectly, setToken } = useAuth();
 
@@ -179,11 +190,11 @@ export default function SetupGuidePage() {
   const totalSteps = 3;
 
   // 第一步：主题和语言
-  const [selectedTheme, setSelectedTheme] = useState<"light" | "dark" | "system">(
-    settings.theme || "system"
-  );
+  const [selectedTheme, setSelectedTheme] = useState<
+    "light" | "dark" | "system"
+  >(settings.theme || "system");
   const [selectedLanguage, setSelectedLanguage] = useState<"zh" | "en">(
-    settings.language === "zh-CN" ? "zh" : "en"
+    settings.language === "zh-CN" ? "zh" : "en",
   );
 
   // 第二步：用户名和密码
@@ -197,9 +208,11 @@ export default function SetupGuidePage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   // 第三步：功能配置
-  const [privacyMode, setPrivacyMode] = useState(settings.isPrivacyMode ?? true);
+  const [privacyMode, setPrivacyMode] = useState(
+    settings.isPrivacyMode ?? true,
+  );
   const [experimentalMode, setExperimentalMode] = useState(
-    settings.isExperimentalMode ?? false
+    settings.isExperimentalMode ?? false,
   );
 
   const [isLoading, setIsLoading] = useState(false);
@@ -219,7 +232,11 @@ export default function SetupGuidePage() {
       setCurrentStep(2);
     } else if (currentStep === 2) {
       // 验证用户名和密码
-      if (!formData.newUsername || !formData.newPassword || !formData.confirmPassword) {
+      if (
+        !formData.newUsername ||
+        !formData.newPassword ||
+        !formData.confirmPassword
+      ) {
         setError(t("errors.allFieldsRequired"));
         return;
       }
@@ -266,7 +283,7 @@ export default function SetupGuidePage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           currentPassword: formData.currentPassword,
@@ -307,7 +324,7 @@ export default function SetupGuidePage() {
 
         // 5. 跳转到仪表盘
         setTimeout(() => {
-          navigate("/dashboard");
+          navigate(managementMode === "local" ? "/tunnels" : "/dashboard");
         }, 500);
       } else {
         setError(result.message || t("errors.updateFailed"));
@@ -352,9 +369,21 @@ export default function SetupGuidePage() {
               </p>
               <div className="grid grid-cols-3 gap-3">
                 {[
-                  { key: "light", label: t("step1.theme.light"), icon: "solar:sun-bold" },
-                  { key: "dark", label: t("step1.theme.dark"), icon: "solar:moon-bold" },
-                  { key: "system", label: t("step1.theme.system"), icon: "lucide:monitor" },
+                  {
+                    key: "light",
+                    label: t("step1.theme.light"),
+                    icon: "solar:sun-bold",
+                  },
+                  {
+                    key: "dark",
+                    label: t("step1.theme.dark"),
+                    icon: "solar:moon-bold",
+                  },
+                  {
+                    key: "system",
+                    label: t("step1.theme.system"),
+                    icon: "lucide:monitor",
+                  },
                 ].map((theme) => (
                   <motion.button
                     key={theme.key}
@@ -374,7 +403,8 @@ export default function SetupGuidePage() {
                   >
                     <motion.div
                       animate={{
-                        rotate: selectedTheme === theme.key ? [0, 10, -10, 0] : 0,
+                        rotate:
+                          selectedTheme === theme.key ? [0, 10, -10, 0] : 0,
                       }}
                       transition={{ duration: 0.5 }}
                     >
@@ -427,8 +457,16 @@ export default function SetupGuidePage() {
               </p>
               <div className="grid grid-cols-2 gap-3">
                 {[
-                  { key: "zh", label: t("step1.language.zh"), icon: "circle-flags:cn" },
-                  { key: "en", label: t("step1.language.en"), icon: "circle-flags:us" },
+                  {
+                    key: "zh",
+                    label: t("step1.language.zh"),
+                    icon: "circle-flags:cn",
+                  },
+                  {
+                    key: "en",
+                    label: t("step1.language.en"),
+                    icon: "circle-flags:us",
+                  },
                 ].map((lang) => (
                   <motion.button
                     key={lang.key}
@@ -448,14 +486,12 @@ export default function SetupGuidePage() {
                   >
                     <motion.div
                       animate={{
-                        rotate: selectedLanguage === lang.key ? [0, 15, -15, 0] : 0,
+                        rotate:
+                          selectedLanguage === lang.key ? [0, 15, -15, 0] : 0,
                       }}
                       transition={{ duration: 0.5 }}
                     >
-                      <Icon
-                        icon={lang.icon}
-                        width={24}
-                      />
+                      <Icon icon={lang.icon} width={24} />
                     </motion.div>
                     <p
                       className={`text-sm mt-2 font-medium ${
@@ -632,7 +668,9 @@ export default function SetupGuidePage() {
                         icon="lucide:shield"
                         width={20}
                       />
-                      <h4 className="font-semibold text-foreground">{t("step3.privacyMode.title")}</h4>
+                      <h4 className="font-semibold text-foreground">
+                        {t("step3.privacyMode.title")}
+                      </h4>
                     </div>
                     <p className="text-sm text-default-500 leading-relaxed">
                       {t("step3.privacyMode.description")}
@@ -738,10 +776,16 @@ export default function SetupGuidePage() {
 
             <CardBody className="px-8 pb-8">
               {/* 步骤指示器 */}
-              <StepIndicator currentStep={currentStep} totalSteps={totalSteps} t={t} />
+              <StepIndicator
+                currentStep={currentStep}
+                totalSteps={totalSteps}
+                t={t}
+              />
 
               {/* 步骤内容 */}
-              <AnimatePresence mode="wait">{renderStepContent()}</AnimatePresence>
+              <AnimatePresence mode="wait">
+                {renderStepContent()}
+              </AnimatePresence>
 
               {/* 导航按钮 */}
               <div className="flex gap-3 mt-8">

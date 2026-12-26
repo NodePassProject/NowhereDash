@@ -138,8 +138,8 @@ func TestPortalUpdateUsesExpandedConfigURL(t *testing.T) {
 	database := openSSETestDB(t)
 	instanceID := "portal-1"
 	tags := map[string]string{"region": "sg"}
-	commandURL := "portal://runtime@*/tcp:2077"
-	configURL := "portal://*/tcp:2077?tls=1&morph=0&rate=0&etar=0&dial=auto&socks=none&next=none"
+	commandURL := "portal://0123456789abcdef0123456789abcdef@*/tcp:2077"
+	configURL := "portal://*/tcp:2077?tls=1&morph=1&rate=0&etar=0&dial=auto&out=direct"
 	tunnel := models.Tunnel{
 		Name: "portal", EndpointID: 1, InstanceID: &instanceID,
 		Type: models.TunnelTypePortal, Status: models.TunnelStatusRunning,
@@ -158,7 +158,7 @@ func TestPortalUpdateUsesExpandedConfigURL(t *testing.T) {
 		t.Fatalf("load tunnel: %v", err)
 	}
 	if stored.ConfigLine == nil || *stored.ConfigLine != configURL || stored.SharedKey == nil ||
-		*stored.SharedKey != "runtime" || stored.Network == nil || *stored.Network != "tcp" ||
+		*stored.SharedKey != "0123456789abcdef0123456789abcdef" || stored.Network == nil || *stored.Network != "tcp" ||
 		stored.Rate == nil || *stored.Rate != 0 {
 		t.Fatalf("expanded runtime config was not stored: %+v", stored)
 	}
@@ -167,7 +167,7 @@ func TestPortalUpdateUsesExpandedConfigURL(t *testing.T) {
 	}
 }
 
-func TestEmptyConfigEventPreservesStoredConfigURL(t *testing.T) {
+func TestEmptyConfigEventClearsReservedConfigURL(t *testing.T) {
 	database := openSSETestDB(t)
 	instanceID := "portal-1"
 	commandURL := "portal://secret@:2077?net=tcp"
@@ -192,8 +192,8 @@ func TestEmptyConfigEventPreservesStoredConfigURL(t *testing.T) {
 	if err := database.First(&stored, tunnel.ID).Error; err != nil {
 		t.Fatalf("load tunnel: %v", err)
 	}
-	if stored.ConfigLine == nil || *stored.ConfigLine != configURL {
-		t.Fatalf("empty SSE config overwrote stored config: %#v", stored.ConfigLine)
+	if stored.ConfigLine != nil && *stored.ConfigLine != "" {
+		t.Fatalf("empty SSE config retained stale config: %#v", stored.ConfigLine)
 	}
 }
 
@@ -324,7 +324,7 @@ func TestV2PortalEventsPreserveMissingConfigAndClearDisabledOptions(t *testing.T
 			if err := database.First(&stored, stored.ID).Error; err != nil {
 				t.Fatal(err)
 			}
-			if stored.TCPPort == nil || *stored.TCPPort != "" || stored.UDPPort == nil || *stored.UDPPort != "2017" || stored.Morph == nil || *stored.Morph != "0" || stored.Next == nil || *stored.Next != "none" {
+			if stored.TCPPort == nil || *stored.TCPPort != "" || stored.UDPPort == nil || *stored.UDPPort != "2017" || stored.Morph == nil || *stored.Morph != "0" || stored.Next != nil || stored.Out == nil || *stored.Out != "direct" {
 				t.Fatalf("disabled options survived SSE update: %+v", stored)
 			}
 		})

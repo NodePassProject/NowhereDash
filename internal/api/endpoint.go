@@ -1,6 +1,7 @@
 package api
 
 import (
+	"NowhereDash/internal/agent"
 	"NowhereDash/internal/db"
 	"NowhereDash/internal/endpoint"
 	"NowhereDash/internal/endpointtraffic"
@@ -9,6 +10,7 @@ import (
 	"NowhereDash/internal/nowhere"
 	"NowhereDash/internal/sse"
 	"NowhereDash/internal/subscription"
+	"context"
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
@@ -76,7 +78,9 @@ func SetupEndpointRoutes(rg *gin.RouterGroup, endpointService *endpoint.Service,
 
 // HandleGetEndpoints 获取端点列表
 func (h *EndpointHandler) HandleGetEndpoints(c *gin.Context) {
-	endpoints, err := h.endpointService.GetEndpoints()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	endpoints, err := h.endpointService.GetEndpointsContext(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, endpoint.EndpointResponse{
 			Success: false,
@@ -404,6 +408,9 @@ func (h *EndpointHandler) HandlePatchEndpoint(c *gin.Context) {
 		if apiKey, ok := body["apiKey"].(string); ok {
 			req.APIKey = strings.TrimSpace(apiKey)
 		}
+		if publicHost, ok := body["publicHost"].(string); ok {
+			req.PublicHost = strings.TrimSpace(publicHost)
+		}
 		if hostname, ok := body["hostname"].(string); ok {
 			req.Hostname = strings.TrimSpace(hostname)
 		}
@@ -472,9 +479,9 @@ func (h *EndpointHandler) HandleTestEndpoint(c *gin.Context) {
 
 	client := &http.Client{
 		Timeout: time.Duration(req.Timeout) * time.Millisecond,
-		Transport: &http.Transport{
+		Transport: agent.Transport(&http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
+		}),
 	}
 
 	httpReq, err := http.NewRequest("GET", testURL, nil)
@@ -799,9 +806,9 @@ func (h *EndpointHandler) testEndpointConnection(url, apiPath, apiKey string, ti
 
 	client := &http.Client{
 		Timeout: time.Duration(timeoutMs) * time.Millisecond,
-		Transport: &http.Transport{
+		Transport: agent.Transport(&http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
+		}),
 	}
 
 	httpReq, err := http.NewRequest("GET", testURL, nil)
@@ -1460,6 +1467,10 @@ func (h *EndpointHandler) HandleResetApiKey(c *gin.Context) {
 	}
 
 	log.Infof("[Master-%v] 开始重置API密钥", id)
+	if ep.ConnectionMode == "agent" || ep.IsLocal {
+		c.JSON(http.StatusBadRequest, endpoint.EndpointResponse{Success: false, Error: "Agent local API credentials must be rotated on the node and in its configuration together"})
+		return
+	}
 
 	// 1. 调用Nowhere API重置密钥
 	newAPIKey, err := h.resetNowhereAPIKey(id, ep)

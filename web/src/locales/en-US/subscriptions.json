@@ -30,8 +30,8 @@
     "actions": "Actions",
     "expiresAt": "Expires at",
     "trafficLimit": "Traffic limit",
-    "expandCarrierCombos": "Expand all available carrier combinations",
-    "upCarrier": "Upstream carrier",
+    "expandCarrierCombos": "Include both TCP and QUIC",
+    "upCarrier": "Transport",
     "downCarrier": "Downstream carrier"
   },
   "values": {
@@ -158,7 +158,7 @@
     "title": "Subscription and import",
     "vectorTitle": "Import node",
     "outputPreferences": "Output configuration",
-    "outputPreferencesHint": "When expanded, mix Tunnels emit every valid TCP/UDP combination. Saving applies immediately to this subscription URL.",
+    "outputPreferencesHint": "Each link uses one transport. Include both to publish separate TCP and QUIC links. Saving applies immediately to this subscription URL.",
     "savePreferences": "Save configuration",
     "preferencesSaved": "Output configuration updated",
     "appDescription": "Official recommended client",
@@ -187,6 +187,16 @@
     },
     "vectorToast": {
       "copied": "Vector address copied"
+    },
+    "clients": {
+      "label": "Choose client",
+      "v2raynHint": "Use the Nowhere-enabled v2rayN fork. For a single node, copy the link and import from clipboard.",
+      "shadowrocketHint": "Uses the Shadowrocket subscription format. Protocol availability depends on your client version.",
+      "description": "Link and QR import",
+      "qrLead": "Import with {{client}}",
+      "qrHint": "Scan in {{client}}, or copy the link to import manually.",
+      "stepOne": "Open {{client}}",
+      "action": "Import to {{client}}"
     }
   },
   "confirm": {
@@ -209,6 +219,49 @@
       "title": "Delete subscription",
       "message": "Deleting “{{name}}” permanently invalidates its public subscription URL. Associated Tunnels are not deleted.",
       "confirm": "Delete subscription"
+    }
+  },
+  "avatar": {
+    "title": "Choose subscription icon",
+    "choose": "Choose icon",
+    "default": "Default",
+    "emoji": "Emoji",
+    "fun": "Fun",
+    "upload": "Upload",
+    "style": "Avatar style",
+    "icons": "Icons",
+    "rings": "Rings",
+    "shuffle": "Shuffle",
+    "apply": "Use this icon",
+    "search": "Search names or paste emoji",
+    "category": "Emoji category",
+    "all": "All",
+    "loading": "Loading emoji",
+    "retry": "Retry",
+    "more": "Show more",
+    "noResults": "No matching emoji",
+    "emojiCount": "{{count}} emoji",
+    "uploadReady": "Image ready. Choose Use this icon to apply.",
+    "categories": {
+      "0": "Smileys",
+      "1": "People",
+      "2": "Nature",
+      "3": "Food",
+      "4": "Travel",
+      "5": "Activities",
+      "6": "Objects",
+      "7": "Symbols",
+      "8": "Flags"
+    },
+    "styleNames": {
+      "glyphs": "Glyphs",
+      "icons": "Icons",
+      "loops": "Loops",
+      "rings": "Rings",
+      "shape-grid": "Shape Grid",
+      "cameo": "Cameo",
+      "gaze": "Gaze",
+      "planets": "Planets"
     }
   }
 }

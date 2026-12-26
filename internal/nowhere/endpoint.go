@@ -224,7 +224,7 @@ func ParsePortalURL(raw string) (*models.Tunnel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid Portal query encoding")
 	}
-	for _, key := range []string{"tls", "crt", "key", "morph", "rate", "etar", "dial", "socks", "next", "log"} {
+	for _, key := range []string{"tls", "crt", "key", "morph", "grade", "cipher", "rate", "etar", "dial", "dial4", "dial6", "out"} {
 		if query.Has(key) && query.Get(key) == "" {
 			return nil, fmt.Errorf("%s cannot be empty", key)
 		}
@@ -234,11 +234,20 @@ func ParsePortalURL(raw string) (*models.Tunnel, error) {
 			return nil, fmt.Errorf("%s must be a nonnegative integer", key)
 		}
 	}
-	if next := query.Get("next"); next != "" && next != "none" {
-		for _, key := range []string{"up", "down", "mux"} {
-			if query.Has(key) && query.Get(key) == "" {
-				return nil, fmt.Errorf("%s cannot be empty when next is enabled", key)
-			}
+	if query.Get("out") == "egress" && (query.Has("dial") || query.Has("dial4") || query.Has("dial6")) {
+		return nil, fmt.Errorf("out=egress conflicts with explicit dial settings")
+	}
+	seen := map[string]bool{}
+	for _, pair := range strings.Split(parsed.RawQuery, "&") {
+		rawKey, rawValue, _ := strings.Cut(pair, "=")
+		key, _ := decodeQueryComponent(rawKey)
+		if (key != "next" && key != "socks") || seen[key] {
+			continue
+		}
+		seen[key] = true
+		value, err := decodeQueryComponent(rawValue)
+		if err != nil || (value != "" && value != "none") {
+			return nil, fmt.Errorf("Nowhere 3 removed %s; migrate routing to out before importing", key)
 		}
 	}
 	tunnel := ParseTunnelURL(raw)

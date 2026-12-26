@@ -9,6 +9,47 @@ import (
 	"testing"
 )
 
+const testSharedKey = "0123456789abcdef0123456789abcdef"
+
+func TestNW36MorphOptions(t *testing.T) {
+	for _, options := range []string{"", "grade=full&cipher=chacha", "grade=core&cipher=chacha", "grade=full&cipher=aes", "morph=0&grade=full&cipher=chacha"} {
+		portal, err := ParsePortalURL("portal://" + testSharedKey + "@*:2000?" + options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{BuildTunnelURLs(*portal), func() string {
+			raw, err := BuildVectorURL(*portal, "entry.example", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}()} {
+			parsed, _ := url.Parse(raw)
+			q := parsed.Query()
+			if valueOr(portal.Morph, "1") == "0" {
+				if q.Has("grade") || q.Has("cipher") {
+					t.Fatalf("disabled Morph options leaked: %s", raw)
+				}
+			} else if q.Get("grade") != valueOr(portal.Grade, "core") || q.Get("cipher") != valueOr(portal.Cipher, "aes") {
+				t.Fatalf("Morph options lost: %s", raw)
+			}
+		}
+	}
+	for _, options := range []string{"grade=", "grade=other", "cipher=", "cipher=AES", "morph=0&cipher=other", "grade=%GG"} {
+		if _, err := ParsePortalURL("portal://" + testSharedKey + "@*:2000?" + options); err == nil {
+			t.Fatalf("invalid Morph accepted: %s", options)
+		}
+	}
+}
+
+func TestNW3VectorSelectsReachableAddressFamily(t *testing.T) {
+	portal := ParseTunnelURL("portal://" + testSharedKey + "@*/tcp4:2006/udp6:2017")
+	raw, err := BuildVectorURL(*portal, "2001:db8::1", "")
+	if err != nil || !strings.Contains(raw, "/udp6:2017?") || strings.Contains(raw, "tcp4:") {
+		t.Fatalf("Vector carrier selection = %q, %v", raw, err)
+	}
+}
+
 func TestInstanceResultDecodesCommandAndConfigURLAliases(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -58,245 +99,122 @@ func TestInstanceResultDecodesCommandAndConfigURLAliases(t *testing.T) {
 	}
 }
 
-func TestParseInstanceTunnelPrefersExpandedConfigURL(t *testing.T) {
-	commandURL := "portal://runtime@*/tcp:2077"
-	configURL := "portal://*/tcp:2077?tls=1&morph=0&rate=0&etar=0&dial=auto&socks=none&next=none"
-	parsed := ParseInstanceTunnel(InstanceResult{URL: commandURL, Config: &configURL})
-
-	if parsed.CommandLine != commandURL || parsed.ConfigLine == nil || *parsed.ConfigLine != configURL {
-		t.Fatalf("URL fields were not preserved: command=%q config=%#v", parsed.CommandLine, parsed.ConfigLine)
-	}
-	if parsed.SharedKey == nil || *parsed.SharedKey != "runtime" || parsed.Network == nil || *parsed.Network != "tcp" {
-		t.Fatalf("runtime config did not win: key=%#v network=%#v", parsed.SharedKey, parsed.Network)
-	}
-	if parsed.ALPN == nil || *parsed.ALPN != "nw2" || parsed.Rate == nil || *parsed.Rate != 0 ||
-		parsed.Etar == nil || *parsed.Etar != 0 || parsed.Dial == nil || *parsed.Dial != "auto" ||
-		parsed.Socks == nil || *parsed.Socks != "none" || parsed.TLSMode != models.TLS1 ||
-		parsed.LogLevel != models.LogLevelInfo {
-		t.Fatalf("runtime defaults were not parsed: %+v", parsed)
-	}
-}
-
-func TestEffectivePortalURLFallsBackFromInvalidConfig(t *testing.T) {
-	commandURL := "portal://secret@:2077"
-	invalidConfig := "runtime config unavailable"
-	if got := PortalConfigURL(&invalidConfig); got != "" {
-		t.Fatalf("invalid config URL was exposed as %q", got)
-	}
-	if got := EffectivePortalURL(commandURL, &invalidConfig); got != commandURL {
-		t.Fatalf("effective URL = %q, want command URL %q", got, commandURL)
-	}
-}
-
-func TestEffectivePortalURLRejectsStaleConfig(t *testing.T) {
-	commandURL := "portal://secret@*/udp:2077"
-	staleConfig := "portal://*/tcp:2077?rate=0"
-	if got := MatchingPortalConfigURL(commandURL, &staleConfig); got != "" {
-		t.Fatalf("stale config URL was accepted: %q", got)
-	}
-	parsed := ParseInstanceTunnel(InstanceResult{URL: commandURL, Config: &staleConfig})
-	if parsed.Network == nil || *parsed.Network != "udp" {
-		t.Fatalf("stale config overwrote command network: %#v", parsed.Network)
-	}
-	if parsed.ConfigLine == nil || *parsed.ConfigLine != "" {
-		t.Fatalf("stale config must request stored config clearing: %#v", parsed.ConfigLine)
+func TestNW3PortalRoundTrip(t *testing.T) {
+	for _, suffix := range []string{
+		"", "?morph=0&rate=100&etar=200",
+		"?out=user%2Bname:p%40ss%3Aword@proxy.example:1080&dial4=127.0.0.1&dial6=::1",
+		"?tls=2&crt=%2Fcert+name.pem&key=%2Fkey%20name.pem",
+		"?out=egress",
+	} {
+		t.Run(suffix, func(t *testing.T) {
+			portal, err := ParsePortalURL("portal://" + testSharedKey + "@*/tcp4:2006/udp6:2017" + suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if valueOr(portal.ALPN, "") != "nw3" {
+				t.Fatal("incorrect ALPN")
+			}
+			rebuilt := BuildTunnelURLs(*portal)
+			actual, err := ParsePortalURL(rebuilt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if valueOr(actual.Out, "") != valueOr(portal.Out, "") ||
+				valueOr(actual.Dial4, "") != valueOr(portal.Dial4, "") ||
+				valueOr(actual.Dial6, "") != valueOr(portal.Dial6, "") ||
+				valueOr(actual.Morph, "") != valueOr(portal.Morph, "") {
+				t.Fatalf("round trip changed routing: %s", rebuilt)
+			}
+			query, _ := url.Parse(rebuilt)
+			for _, key := range []string{"next", "socks", "up", "down", "mux", "log", "alpn"} {
+				if query.Query().Has(key) {
+					t.Fatalf("obsolete %s emitted: %s", key, rebuilt)
+				}
+			}
+			if strings.Contains(suffix, "user%2B") && !strings.Contains(rebuilt, "out=user%2Bname:p%40ss%3Aword@proxy.example:1080") {
+				t.Fatal("SOCKS credentials encoded twice")
+			}
+			if strings.Contains(suffix, "crt=") && valueOr(actual.CertPath, "") != "/cert+name.pem" {
+				t.Fatal("literal plus changed")
+			}
+		})
 	}
 }
 
-func TestTunnelConfigJSONUsesDetailsFieldNames(t *testing.T) {
-	payload, err := json.Marshal(ParseTunnelConfig("portal://secret@:2077"))
-	if err != nil {
-		t.Fatalf("marshal details config: %v", err)
-	}
-	var fields map[string]interface{}
-	if err := json.Unmarshal(payload, &fields); err != nil {
-		t.Fatalf("decode details config: %v", err)
-	}
-	for _, key := range []string{"listenHost", "listenPort", "sharedKey", "tlsMode", "mux", "logLevel"} {
-		if _, ok := fields[key]; !ok {
-			t.Fatalf("camelCase field %q missing from %s", key, payload)
+func TestNW3PortalValidation(t *testing.T) {
+	for _, key := range []string{"secret", strings.Repeat("A", 32), strings.Repeat("a", 31), strings.Repeat("g", 32)} {
+		if _, err := ParsePortalURL("portal://" + key + "@*:2000"); err == nil {
+			t.Errorf("invalid key accepted: %q", key)
 		}
 	}
-	if _, exists := fields["ListenHost"]; exists {
-		t.Fatalf("unexpected exported Go field name in %s", payload)
+	for _, suffix := range []string{
+		"out=", "out=none", "out=egress&dial=auto", "out=egress&dial4=auto", "out=egress&dial6=auto",
+		"dial=auto&dial4=auto", "dial4=::1", "dial6=127.0.0.1", "dial6=::ffff:127.0.0.1",
+		"dial=localhost", "dial4=", "morph=", "morph=2", "rate=2147483648", "etar=-1",
+		"tls=2", "tls=1&crt=/cert&key=/key", "out=user:@host:1080", "out=user:p+ass@host:1080",
+		"out=user%3Apass%40host%3A1080", "out=host:0", "out=host:65536",
+		"next=upstream@host:2000", "%6eext=upstream@host:2000", "socks=host:1080",
+	} {
+		if _, err := ParsePortalURL("portal://" + testSharedKey + "@*:2000?" + suffix); err == nil {
+			t.Errorf("invalid options accepted: %s", suffix)
+		}
+	}
+	if _, err := ParsePortalURL("portal://" + testSharedKey + "@*/tcp:2000?out=egress"); err != nil {
+		t.Fatalf("TLS Egress rejected: %v", err)
+	}
+	for _, suffix := range []string{"out=direct", "dial4=auto&dial6=::1", "dial=::ffff:127.0.0.1", "morph=0&morph=%GG&unknown=%GG&log=%GG", "out=direct&out=%GG"} {
+		if _, err := ParsePortalURL("portal://" + testSharedKey + "@*:2000?" + suffix); err != nil {
+			t.Errorf("valid options rejected: %s: %v", suffix, err)
+		}
 	}
 }
 
-func TestParseInstanceTunnelKeepsRequiredCommandValues(t *testing.T) {
-	commandURL := "portal://secret@:2077?net=mix&tls=2&crt=%2Fcert.pem&key=%2Fkey.pem&alpn=now%2F1&rate=0&etar=0&dial=auto&socks=user:pass@127.0.0.1:1080&next=none&log=debug"
-	configURL := "portal://:2077?net=mix&tls=2&alpn=now%2F1&rate=0&etar=0&dial=auto&socks=127.0.0.1%3A1080&next=none"
-	parsed := ParseInstanceTunnel(InstanceResult{URL: commandURL, Config: &configURL})
-
-	if parsed.ConfigLine == nil || *parsed.ConfigLine != configURL {
-		t.Fatalf("credential-free runtime config was not accepted: %#v", parsed.ConfigLine)
+func TestNW3ExpandedConfigPreservesSecrets(t *testing.T) {
+	command := "portal://" + testSharedKey + "@*:2000?out=user%2Bname:p%40ss@proxy.example:1080&tls=2&crt=%2Fcert.pem&key=%2Fkey.pem&dial4=auto&dial6=::1"
+	config := "portal://*:2000?out=proxy.example:1080&tls=2&morph=1&rate=0&etar=0&dial4=auto&dial6=::1"
+	portal := ParseInstanceTunnel(InstanceResult{URL: command, Config: &config})
+	if portal.ConfigLine == nil || *portal.ConfigLine != config || valueOr(portal.SharedKey, "") != testSharedKey ||
+		valueOr(portal.CertPath, "") != "/cert.pem" || valueOr(portal.KeyPath, "") != "/key.pem" ||
+		valueOr(portal.Out, "") != "user%2Bname:p%40ss@proxy.example:1080" || portal.Dial != nil {
+		t.Fatalf("redacted config lost credentials or dial mode: %+v", portal)
 	}
-	if parsed.ListenPort != "2077" {
-		t.Fatalf("missing runtime port did not fall back: %q", parsed.ListenPort)
+	for _, stale := range []string{
+		"portal://*:2001?out=proxy.example:1080&tls=2&dial4=auto&dial6=::1",
+		"portal://*:2000?out=proxy.example:1080&tls=2&dial=auto",
+		"portal://*:2000?out=direct&tls=2&dial4=auto&dial6=::1",
+	} {
+		if MatchingPortalConfigURL(command, &stale) != "" {
+			t.Errorf("stale config accepted: %s", stale)
+		}
 	}
-	if parsed.SharedKey == nil || *parsed.SharedKey != "secret" {
-		t.Fatalf("missing runtime shared key did not fall back: %#v", parsed.SharedKey)
-	}
-	if parsed.CertPath == nil || *parsed.CertPath != "/cert.pem" || parsed.KeyPath == nil || *parsed.KeyPath != "/key.pem" {
-		t.Fatalf("missing TLS paths did not fall back: crt=%#v key=%#v", parsed.CertPath, parsed.KeyPath)
-	}
-	if parsed.Socks == nil || *parsed.Socks != "user:pass@127.0.0.1:1080" || parsed.LogLevel != models.LogLevelDebug {
-		t.Fatalf("redacted runtime values did not fall back: socks=%#v log=%q", parsed.Socks, parsed.LogLevel)
-	}
-}
-
-func TestPortalURLRoundTrip(t *testing.T) {
-	raw := "portal://secret@0.0.0.0:2077?net=tcp&tls=2&crt=%2Fcert.pem&key=%2Fkey.pem&alpn=now%2Fprivate&rate=100&etar=200&dial=auto&socks=none&next=origin@relay.example:2077&up=mix&down=tcp&mux=1&sni=relay.example&pin=none&log=warn"
-	parsed := ParseTunnelURL(raw)
-	if parsed.Type != models.TunnelTypePortal {
-		t.Fatalf("expected portal type, got %q", parsed.Type)
-	}
-	if parsed.SharedKey == nil || *parsed.SharedKey != "secret" {
-		t.Fatalf("shared key was not parsed")
-	}
-	if parsed.ListenHost != "0.0.0.0" || parsed.ListenPort != "2077" {
-		t.Fatalf("unexpected listener %s:%s", parsed.ListenHost, parsed.ListenPort)
-	}
-	if err := ValidatePortalTunnel(*parsed); err != nil {
-		t.Fatalf("valid Portal URL rejected: %v", err)
-	}
-	rebuilt := ParseTunnelURL(BuildTunnelURLs(*parsed))
-	if rebuilt.Next == nil || *rebuilt.Next != "origin@relay.example:2077" {
-		t.Fatalf("next was not preserved: %#v", rebuilt.Next)
-	}
-	if rebuilt.Mux == nil || *rebuilt.Mux != "1" {
-		t.Fatalf("mux was not preserved")
-	}
-	if rebuilt.Up == nil || *rebuilt.Up != "mix" {
-		t.Fatalf("mixed carrier policy was not preserved")
+	empty := ""
+	ApplyInstanceConfig(portal, InstanceResult{URL: command, Config: &empty})
+	if valueOr(portal.ConfigLine, "") != "" || valueOr(portal.Out, "") != "user%2Bname:p%40ss@proxy.example:1080" {
+		t.Fatal("empty OpenCtrl config overwrote command")
 	}
 }
 
-func TestParseIgnoresRemovedPoolParameter(t *testing.T) {
-	parsed := ParseTunnelURL("portal://secret@:2077?next=origin@relay.example:2077&up=tcp&down=tcp&pool=5")
-	if parsed.Mux == nil || *parsed.Mux != "0" {
-		t.Fatalf("removed pool query must not enable mux: %#v", parsed.Mux)
-	}
-	rebuilt := BuildTunnelURLs(*parsed)
-	if strings.Contains(rebuilt, "pool=") || !strings.Contains(rebuilt, "mux=0") {
-		t.Fatalf("removed pool query was preserved: %s", rebuilt)
-	}
-}
-
-func TestPortalCanonicalizesUDPMux(t *testing.T) {
-	parsed := ParseTunnelURL("portal://secret@:2077?next=origin@relay.example:2077&up=udp&down=udp&mux=1")
-	if err := ValidatePortalTunnel(*parsed); err != nil {
-		t.Fatalf("Nowhere accepts udp/udp with mux enabled: %v", err)
-	}
-	rebuilt, err := url.Parse(BuildTunnelURLs(*parsed))
-	if err != nil {
-		t.Fatalf("parse rebuilt URL: %v", err)
-	}
-	if rebuilt.Query().Get("mux") != "0" {
-		t.Fatalf("udp/udp mux was not canonicalized: %s", rebuilt)
-	}
-}
-
-func TestValidatePortalMetadataIsIndependent(t *testing.T) {
-	tags := map[string]string{"region": "sg"}
-	sid, peerType := "peer-id", "portal"
-	tunnel := ParseTunnelURL("portal://secret@:2077")
-	tunnel.Tags = &tags
-	tunnel.Peer = &models.Peer{SID: &sid, Type: &peerType}
-	if err := ValidatePortalTunnel(*tunnel); err != nil {
-		t.Fatalf("metadata must not affect URL validation: %v", err)
-	}
-	reparsed := ParseTunnelURL(BuildTunnelURLs(*tunnel))
-	if reparsed.Tags != nil || reparsed.Peer != nil {
-		t.Fatalf("OpenCtrl metadata must not be serialized into the Portal URL")
-	}
-}
-
-func TestPortalRejectsConflictingOptions(t *testing.T) {
-	conflict := ParseTunnelURL("portal://secret@:2077?socks=127.0.0.1:1080&next=secret@relay.example:2077")
-	if err := ValidatePortalTunnel(*conflict); err == nil {
-		t.Fatal("socks and next must be mutually exclusive")
-	}
-}
-
-func TestPortalRejectsInvalidMux(t *testing.T) {
-	invalid := ParseTunnelURL("portal://secret@:2077?next=secret@relay.example:2077&mux=2")
-	if err := ValidatePortalTunnel(*invalid); err == nil {
-		t.Fatal("mux values other than 0 or 1 must be rejected")
-	}
-}
-
-func TestBuildVectorURL(t *testing.T) {
-	portal := ParseTunnelURL("portal://secret@*/tcp:2077?morph=1&rate=100&etar=200&log=warn")
-	vector, err := BuildVectorURL(*portal, "portal.example", "127.0.0.1:1080")
-	if err != nil {
-		t.Fatalf("build Vector URL: %v", err)
-	}
-	parsed, err := url.Parse(vector)
-	if err != nil {
-		t.Fatalf("parse Vector URL: %v", err)
-	}
-	if parsed.Scheme != "vector" || parsed.Host != "portal.example" || parsed.Path != "/tcp:2077" || parsed.User.Username() != "secret" {
-		t.Fatalf("unexpected Vector URL: %s", vector)
-	}
-	query := parsed.Query()
-	if query.Get("up") != "tcp" || query.Get("down") != "tcp" || query.Get("mux") != "0" {
-		t.Fatalf("tcp carrier mapping is wrong: %s", vector)
-	}
-	if query.Has("pool") {
-		t.Fatalf("legacy pool parameter is still present: %s", vector)
-	}
-	if query.Get("socks") != "127.0.0.1:1080" || query.Has("alpn") || query.Get("morph") != "1" {
-		t.Fatalf("Vector settings were not preserved: %s", vector)
-	}
-}
-
-func TestBuildVectorURLDefaultsToTCPWithoutMux(t *testing.T) {
-	portal := ParseTunnelURL("portal://secret@:2077?net=mix")
-	vector, err := BuildVectorURL(*portal, "portal.example", "")
-	if err != nil {
-		t.Fatalf("build Vector URL: %v", err)
-	}
-	parsed, err := url.Parse(vector)
-	if err != nil {
-		t.Fatalf("parse Vector URL: %v", err)
-	}
-	if parsed.Query().Get("up") != "tcp" || parsed.Query().Get("down") != "tcp" || parsed.Query().Get("mux") != "0" {
-		t.Fatalf("v2 default carrier mapping is wrong: %s", vector)
-	}
-}
-
-func TestBuildVectorURLPrefersConcreteListenHost(t *testing.T) {
-	portal := ParseTunnelURL("portal://secret@192.0.2.10:2077")
-	vector, err := BuildVectorURL(*portal, "portal.example", "")
-	if err != nil {
-		t.Fatalf("build Vector URL: %v", err)
-	}
-
-	parsed, err := url.Parse(vector)
-	if err != nil {
-		t.Fatalf("parse Vector URL: %v", err)
-	}
-	if parsed.Host != "192.0.2.10:2077" {
-		t.Fatalf("host = %q, want concrete listen host", parsed.Host)
-	}
-	if parsed.Query().Get("socks") != "127.0.0.1:1080" {
-		t.Fatalf("default socks listener missing from %s", vector)
-	}
-}
-
-func TestBuildVectorURLUsesBracketedIPv6ForWildcardListener(t *testing.T) {
-	portal := ParseTunnelURL("portal://secret@[::]:2077")
-	vector, err := BuildVectorURL(*portal, "[2001:db8::10]", "127.0.0.1:1080")
-	if err != nil {
-		t.Fatalf("build Vector URL: %v", err)
-	}
-
-	parsed, err := url.Parse(vector)
-	if err != nil {
-		t.Fatalf("parse Vector URL: %v", err)
-	}
-	if parsed.Host != "[2001:db8::10]:2077" || parsed.Hostname() != "2001:db8::10" {
-		t.Fatalf("unexpected IPv6 Vector host: %q", parsed.Host)
+func TestNW3VectorURL(t *testing.T) {
+	for _, item := range []struct{ endpoint, host, path string }{
+		{"*:2000", "portal.example", "/tcp:2000"},
+		{"*/tcp4:2006/udp6:2017", "portal.example", "/tcp4:2006"},
+		{"*/udp6:2017", "2001:db8::1", "/udp6:2017"},
+	} {
+		portal := ParseTunnelURL("portal://" + testSharedKey + "@" + item.endpoint)
+		raw, err := BuildVectorURL(*portal, item.host, "user:p%40ss@127.0.0.1:1080")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Path != item.path || parsed.User.Username() != testSharedKey ||
+			!strings.Contains(parsed.RawQuery, "in=user:p%40ss@127.0.0.1:1080") || parsed.Query().Get("morph") != "1" {
+			t.Fatalf("invalid Vector export: %s, %v", raw, err)
+		}
+		for _, key := range []string{"out", "socks", "up", "down", "mux", "log"} {
+			if parsed.Query().Has(key) {
+				t.Fatalf("removed Vector option %s: %s", key, raw)
+			}
+		}
 	}
 }
 

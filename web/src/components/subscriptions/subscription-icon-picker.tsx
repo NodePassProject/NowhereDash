@@ -5,7 +5,6 @@ import {
   ModalContent,
   ModalFooter,
   ModalHeader,
-  Tooltip,
 } from "@heroui/react";
 import { addToast } from "@heroui/toast";
 import { Icon } from "@iconify/react/dist/offline";
@@ -19,6 +18,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { SubscriptionIcon } from "./subscription-icon";
+import SubscriptionAvatarDialog from "./subscription-avatar-dialog";
 
 const ICON_SIZE = 96;
 const PREVIEW_SIZE = 280;
@@ -82,6 +82,8 @@ export default function SubscriptionIconPicker({
   onChange,
 }: SubscriptionIconPickerProps) {
   const { t } = useTranslation("subscriptions");
+  const [selectorOpen, setSelectorOpen] = useState(false);
+  const [uploadedIcon, setUploadedIcon] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const [source, setSource] = useState<CropSource | null>(null);
@@ -277,7 +279,7 @@ export default function SubscriptionIconPicker({
 
         return;
       }
-      onChange(await blobToDataURL(blob));
+      setUploadedIcon(await blobToDataURL(blob));
       setSource(null);
       setZoom(1);
       setOffset({ x: 0, y: 0 });
@@ -295,46 +297,25 @@ export default function SubscriptionIconPicker({
           {t("fields.icon")}
         </div>
         <div className="flex h-[7.25rem] items-center justify-center rounded-medium border border-default-200 bg-default-50/70 px-3 py-2.5">
-          <div className="group relative size-24 shrink-0">
-            <button
-              aria-label={t("form.uploadIcon")}
-              className="relative size-full overflow-hidden rounded-xl border border-default-200 bg-content1 shadow-small outline-none transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-primary"
-              type="button"
-              onClick={() => inputRef.current?.click()}
-            >
-              {value ? (
-                <>
-                  <SubscriptionIcon
-                    alt={t("fields.icon")}
-                    className="size-full"
-                    icon={value}
-                  />
-                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    <Icon icon="lucide:upload" width={22} />
-                  </span>
-                </>
-              ) : (
-                <span className="flex size-full items-center justify-center bg-default-50 text-default-400 transition-colors group-hover:bg-primary-50 group-hover:text-primary dark:group-hover:bg-primary-950/30">
-                  <Icon icon="lucide:upload" width={24} />
-                </span>
-              )}
-            </button>
-            {value && (
-              <Tooltip content={t("form.resetIcon")}>
-                <Button
-                  isIconOnly
-                  aria-label={t("form.resetIcon")}
-                  className="absolute right-1 top-1 z-10 size-7 min-w-7 opacity-0 shadow-small transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
-                  color="danger"
-                  size="sm"
-                  type="button"
-                  onPress={() => onChange(null)}
-                >
-                  <Icon icon="lucide:trash-2" width={14} />
-                </Button>
-              </Tooltip>
-            )}
-          </div>
+          <button
+            aria-label={t("avatar.title")}
+            className="group relative size-24 shrink-0 overflow-hidden rounded-xl border border-default-200 bg-content1 shadow-small outline-none transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-primary"
+            type="button"
+            onClick={() => {
+              setUploadedIcon(null);
+              setSelectorOpen(true);
+            }}
+          >
+            <SubscriptionIcon
+              alt={t("fields.icon")}
+              className="size-full"
+              icon={value}
+            />
+            <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-black/65 py-1 text-[10px] text-white">
+              <Icon icon="lucide:pencil" width={12} />
+              {t("avatar.choose")}
+            </span>
+          </button>
           <input
             ref={inputRef}
             accept="image/png,image/jpeg,.png,.jpg,.jpeg"
@@ -348,6 +329,15 @@ export default function SubscriptionIconPicker({
         </div>
       </div>
 
+      {selectorOpen && (
+        <SubscriptionAvatarDialog
+          isOpen={selectorOpen}
+          uploadedIcon={uploadedIcon}
+          onApply={onChange}
+          onClose={() => setSelectorOpen(false)}
+          onUpload={() => inputRef.current?.click()}
+        />
+      )}
       <Modal
         hideCloseButton={processing}
         isDismissable={!processing}

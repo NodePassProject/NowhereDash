@@ -239,6 +239,7 @@
     "importFailedDesc": "Unable to recognize configuration format, please check content",
     "fetchFailed": "Error",
     "fetchFailedDesc": "Failed to fetch node list",
+    "fetchTimeout": "The node list request timed out. Check the dashboard backend and database connection, then retry.",
     "deleteSuccess": "Success",
     "deleteSuccessDesc": "Delete successful",
     "deleteFailed": "Error",

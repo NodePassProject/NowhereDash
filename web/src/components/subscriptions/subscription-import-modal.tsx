@@ -46,7 +46,7 @@ const getOutputPreferences = (
   if (!subscription) return DEFAULT_OUTPUT_PREFERENCES;
 
   return {
-    downCarrier: subscription.preferences.downCarrier,
+    downCarrier: subscription.preferences.upCarrier,
     expandCarrierCombos: subscription.preferences.expandCarrierCombos,
     upCarrier: subscription.preferences.upCarrier,
   };
@@ -150,24 +150,6 @@ export default function SubscriptionImportModal({
                 upCarrier: String(
                   Array.from(keys)[0] ?? "tcp",
                 ) as SubscriptionCarrier,
-              }))
-            }
-          >
-            <SelectItem key="tcp">TCP</SelectItem>
-            <SelectItem key="udp">UDP</SelectItem>
-          </Select>
-        </div>
-        <div className="min-w-0 space-y-1">
-          <p className="whitespace-nowrap px-1 text-sm text-foreground-600">
-            {t("fields.downCarrier")}
-          </p>
-          <Select
-            aria-label={t("fields.downCarrier")}
-            isDisabled={preferences.expandCarrierCombos}
-            selectedKeys={new Set([preferences.downCarrier])}
-            onSelectionChange={(keys) =>
-              setPreferences((current) => ({
-                ...current,
                 downCarrier: String(
                   Array.from(keys)[0] ?? "tcp",
                 ) as SubscriptionCarrier,

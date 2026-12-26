@@ -2,7 +2,11 @@ package sse
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -69,10 +73,10 @@ func awaitControllerState(t *testing.T, check func() bool) {
 
 // Both executables are copied or run from temporary paths; no saved dashboard
 // database, controller configuration or existing node is used.
-func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
-	controllerBinary, runtimeBinary := os.Getenv("OPENCTRL_TEST_BINARY"), os.Getenv("NOWHERE_V2_TEST_BINARY")
+func TestOpenCtrlV3FormAndSSEIntegration(t *testing.T) {
+	controllerBinary, runtimeBinary := os.Getenv("OPENCTRL_TEST_BINARY"), os.Getenv("NOWHERE_TEST_BINARY")
 	if controllerBinary == "" || runtimeBinary == "" || testing.Short() {
-		t.Skip("set OPENCTRL_TEST_BINARY and NOWHERE_V2_TEST_BINARY for live API/SSE verification")
+		t.Skip("set OPENCTRL_TEST_BINARY and NOWHERE_TEST_BINARY for live API/SSE verification")
 	}
 	directory := t.TempDir()
 	binary, err := os.ReadFile(controllerBinary)
@@ -137,10 +141,27 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 	}
 
 	tcp, udp, morph := controllerFreePort(t), controllerFreePort(t), "1"
+	grade, cipher := "full", "chacha"
+	certificateServer := httptest.NewTLSServer(http.NotFoundHandler())
+	certificate := certificateServer.TLS.Certificates[0]
+	certificateServer.Close()
+	certPath, keyPath := filepath.Join(directory, "cert.pem"), filepath.Join(directory, "key.pem")
+	privateKey, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pin := fmt.Sprintf("%x", sha256.Sum256(certificate.Certificate[0]))
 	req := tunnels.PortalRequest{
-		EndpointID: node.ID, Name: "form-created-v2", ListenHost: "127.0.0.1", SharedKey: "test@key+value",
+		EndpointID: node.ID, Name: "form-created-v3", ListenHost: "127.0.0.1", SharedKey: "0123456789abcdef0123456789abcdef",
 		TCPPort: &tcp, UDPPort: &udp, TCPFamily: "4", UDPFamily: "4", Morph: &morph,
-		Next: "up%40key@127.0.0.1/udp4:3017", Mux: "1", LogLevel: models.LogLevelInfo,
+		Grade: &grade, Cipher: &cipher,
+		Out: "direct", Dial4: "127.0.0.1", Dial6: "auto", TLSMode: "2", CertPath: certPath, KeyPath: keyPath,
 	}
 	tunnelService := tunnels.NewService(database)
 	created, err := tunnelService.CreatePortal(req)
@@ -162,14 +183,18 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 	awaitControllerState(t, func() bool {
 		stored = models.Tunnel{}
 		return database.First(&stored, created.ID).Error == nil && stored.Name == req.Name &&
-			stored.Status == models.TunnelStatusRunning && stored.LastEventTime.Valid && strings.Contains(stored.CommandLine, "next=up%40key@127.0.0.1/udp4:3017")
+			stored.Status == models.TunnelStatusRunning && stored.LastEventTime.Valid && strings.Contains(stored.CommandLine, "dial4=127.0.0.1")
 	})
-	if stored.SharedKey == nil || *stored.SharedKey != req.SharedKey || stored.Next == nil || *stored.Next != req.Next || stored.Up == nil || *stored.Up != "udp" || stored.Mux == nil || *stored.Mux != "0" {
+	if stored.SharedKey == nil || *stored.SharedKey != req.SharedKey || stored.Dial4 == nil || *stored.Dial4 != req.Dial4 || stored.Out == nil || *stored.Out != "direct" {
 		t.Fatalf("live SSE lost form values: %+v", stored)
 	}
+	if stored.Grade == nil || *stored.Grade != grade || stored.Cipher == nil || *stored.Cipher != cipher {
+		t.Fatalf("live SSE lost Morph profile: %+v", stored)
+	}
 	disabled, morphOff := "", "0"
-	req.TCPPort, req.Morph, req.Next = &disabled, &morphOff, "none"
-	req.Socks = "user:p%40ss@127.0.0.1:1080"
+	req.TCPPort, req.Morph = &disabled, &morphOff
+	req.Dial4, req.Dial6 = "", ""
+	req.Out = "user:p%40ss@127.0.0.1:1080"
 	updated, err := tunnelService.UpdatePortal(created.ID, req)
 	if err != nil {
 		t.Fatal(err)
@@ -177,10 +202,10 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 	awaitControllerState(t, func() bool {
 		stored = models.Tunnel{}
 		return database.First(&stored, updated.ID).Error == nil && stored.Status == models.TunnelStatusRunning &&
-			strings.Contains(stored.CommandLine, "morph=0") && strings.Contains(stored.CommandLine, "socks=user:p%40ss@127.0.0.1:1080") &&
+			strings.Contains(stored.CommandLine, "morph=0") && strings.Contains(stored.CommandLine, "out=user:p%40ss@127.0.0.1:1080") &&
 			stored.LastEventTime.Time.After(updated.LastEventTime.Time)
 	})
-	if stored.TCPPort == nil || *stored.TCPPort != "" || stored.UDPPort == nil || *stored.UDPPort != udp || stored.Morph == nil || *stored.Morph != "0" || stored.Next == nil || *stored.Next != "none" || stored.Socks == nil || *stored.Socks != req.Socks {
+	if stored.TCPPort == nil || *stored.TCPPort != "" || stored.UDPPort == nil || *stored.UDPPort != udp || stored.Morph == nil || *stored.Morph != "0" || stored.Dial4 != nil || stored.Dial6 != nil || stored.Out == nil || *stored.Out != req.Out {
 		t.Fatalf("live SSE reverted disabled form fields: %+v", stored)
 	}
 	if _, err := nowhere.RenameInstance(node.ID, *created.InstanceID, "sse-updated-name"); err != nil {
@@ -197,9 +222,27 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 	if !nowhere.VersionAtLeast(info.Ver, "2.1.0") {
 		return // Older controllers collect metrics from EVENT logs.
 	}
-	t.Run("ipc_metrics_with_log_none", func(t *testing.T) {
+	t.Run("tcp_only_tls_egress_form", func(t *testing.T) {
 		req.TCPPort, req.UDPPort, req.Morph = &tcp, &disabled, &morph
-		req.Socks, req.LogLevel = "none", models.LogLevelNone
+		req.Out = "egress"
+		updated, err := tunnelService.UpdatePortal(created.ID, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitControllerState(t, func() bool {
+			stored = models.Tunnel{}
+			return database.First(&stored, updated.ID).Error == nil &&
+				stored.Status == models.TunnelStatusRunning && stored.Out != nil && *stored.Out == "egress" &&
+				stored.UDPPort != nil && *stored.UDPPort == "" && strings.Contains(stored.CommandLine, "out=egress")
+		})
+		remote, err := nowhere.GetInstance(node.ID, *updated.InstanceID)
+		if err != nil || remote.Status != "running" || !strings.Contains(remote.URL, "out=egress") {
+			t.Fatalf("TLS-only Egress runtime state: %+v, %v", remote, err)
+		}
+	})
+	t.Run("ipc_metrics_without_log_storage", func(t *testing.T) {
+		req.TCPPort, req.UDPPort, req.Morph = &tcp, &disabled, &morph
+		req.Out = "direct"
 		updated, err := tunnelService.UpdatePortal(created.ID, req)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +252,7 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		vector := exec.Command(runtimeBinary, vectorURL)
+		vector := exec.Command(runtimeBinary, vectorURL+"&pin="+pin)
 		vector.Dir = t.TempDir()
 		if err := vector.Start(); err != nil {
 			t.Fatal(err)
@@ -261,7 +304,7 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 			awaitControllerState(t, func() bool {
 				stored = models.Tunnel{}
 				return database.First(&stored, updated.ID).Error == nil &&
-					stored.TCPRx >= minimum && stored.TCPTx >= minimum && stored.LogLevel == models.LogLevelNone
+					stored.TCPRx >= minimum && stored.TCPTx >= minimum
 			})
 		}
 		transfer()
@@ -298,7 +341,7 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 		if _, err := exec.LookPath("jq"); err != nil {
 			t.Skip("Bash installer integration requires jq")
 		}
-		legacyURL := "portal://legacy%40key@127.0.0.1/tcp4:" + controllerFreePort(t) + "?log=%65vent&next=up%40key@127.0.0.1/udp4:3017"
+		legacyURL := "portal://0123456789abcdef0123456789abcdef@127.0.0.1/tcp4:" + controllerFreePort(t) + "?morph=1&log=%65vent"
 		legacy, err := nowhere.CreateInstance(node.ID, legacyURL)
 		if err != nil {
 			t.Fatal(err)
@@ -306,7 +349,7 @@ func TestOpenCtrlV2FormAndSSEIntegration(t *testing.T) {
 		t.Cleanup(func() { _ = nowhere.DeleteInstance(node.ID, legacy.ID) })
 		awaitControllerState(t, func() bool {
 			remote, err := nowhere.GetInstance(node.ID, legacy.ID)
-			return err == nil && remote.Status == "error"
+			return err == nil && remote.Status == "running"
 		})
 		if _, err := nowhere.RenameInstance(node.ID, legacy.ID, "preserve-during-upgrade"); err != nil {
 			t.Fatal(err)

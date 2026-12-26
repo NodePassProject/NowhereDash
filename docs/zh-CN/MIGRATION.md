@@ -4,6 +4,72 @@
 
 NowhereDash 是一个通过 OpenCtrl 管理 Nowhere 的 Portal-only 面板。包含 NodePass 隧道、client/server 实例或服务组装记录的旧面板数据，与 NowhereDash 当前数据模型不兼容。
 
+## Nowhere 3.6.2 / OpenCtrl 2.2.1
+
+面板已适配最新 3.6.x 稳定版 **3.6.2**，配套 OpenCtrl 仍为 **2.2.1**。安装器保持直接升级，不做兼容性预检，保留备份、API 健康检查和失败回滚。
+
+- 表单、实体、API、URL 解析、SSE 同步、订阅和 Vector 导出新增 `grade=core|full`、`cipher=aes|chacha`，默认 `morph=1&grade=core&cipher=aes`。显式选择完整保留；关闭 Morph 时不输出 grade/cipher。即使关闭 Morph，也会拒绝无效等级或算法，与原生运行时一致。
+- 生成分享链接显式包含 `net`、`morph`，开启 Morph 时同时包含 `grade/cipher`，遵循 3.6.2 配置文档。客户端导入包装链接保持这些参数。
+- Portal 备份升级为 **格式 6**，保存 grade/cipher；格式 2–5 仍可读取，缺失字段采用当前默认值，不自动替换已有密钥或显式设置。
+- 3.6 的 UDP Socket Extension 在数据报中携带目标/源地址，同一个 SOCKS5 UDP association 可访问多个目标。UDP 格式与 3.5.x 不同，包括 Portal–Egress 链路；telemetry 同时统计地址与载荷字节，面板不扣除地址开销。
+- 3.6.1 修复 Direct UDP 地址缓存；3.6.2 修复 GRO 尾段、TLS UDP flush、QUIC draining/Flow 清理、无效地址数据报、Linux accept 与 CLI 退出，无需新增面板参数。
+- OpenCtrl API 和 IPC 累计计数字段不变，流量计费继续独立于日志。
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.2.1 --nowhere-version v3.6.2
+```
+
+Windows：`install.ps1 update nowhere -OpenCtrlVersion v2.2.1 -NowhereVersion v3.6.2 -Yes`。
+
+上游依据：[3.6.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.6.0)、[3.6.1](https://github.com/NodePassProject/Nowhere/releases/tag/v3.6.1)、[3.6.2](https://github.com/NodePassProject/Nowhere/releases/tag/v3.6.2)、[配置文档](https://github.com/NodePassProject/Nowhere/blob/v3.6.2/docs/configuration.md)。
+
+## 历史版本：Nowhere 3.3.0 / OpenCtrl 2.2.1
+
+当前验证组合为 Nowhere **3.3.0** 与 OpenCtrl **2.2.1**。安装器默认将两个组件直接升级到最新稳定版，不再以旧实例或版本组合兼容性阻止升级，保留自动备份、API 健康检查和失败回滚。现有 3.x 密钥和受支持的 URL 参数继续有效，无需在下述 NW3 适配之外新增数据库字段或备份版本，telemetry IPC 结构保持不变。
+
+- **TLS Egress：**`out=egress` 现在可从已启用的 TCP/TLS 或 UDP/QUIC 监听接收出口注册，允许纯 TCP Portal；仍禁止显式 `dial/dial4/dial6`，包括 `auto`。使用 TLS Egress 前将 Portal 和 Egress 都升级到 3.3+，出口显式指定 `egress://KEY@relay.example/tcp:2000`；Egress 的简写 `HOST:PORT` 仍表示 QUIC。
+- **多个出口：**运行时通过统一 FIFO 注册表选择 TLS/QUIC Egress，Hydra 自动维护 TLS 备用连接池，不新增 Portal URL 参数。没有可用出口时在 Flow 建立期限内等待；选定后不会自动切换载体、迁移 Flow 或重试。
+- **Morph TCP 兼容性：**先升级客户端至原生 Vector 3.1+ 或支持认证 Prelude 的第三方版本，再将 Portal 升级至 3.2+。3.2 起拒绝旧的未认证 Prelude。密钥、`morph=0|1`、ALPN `nw3` 和已有分享链接均不变。
+- **Morph UDP Prelude：**3.3 的 Morph QUIC 客户端在每个 UDP socket 首次发送前额外发送一个 12 字节数据报。`NOW_MORPH_UDP_PRELUDE=fade|full8|low7` 默认 `fade`，与 TCP 的 `NOW_MORPH_TCP_PRELUDE` 分开配置。
+- **运行环境：**默认握手超时改为从共享密钥派生的 3–30 秒，仍可用 `NOW_HANDSHAKE_TIMEOUT` 显式覆盖。无效的超时、缓冲区、队列及适用的 Prelude 配置可能阻止启动。删除已移除的 `NOW_UDP_DATA_BUF_SIZE`；可选 `NOW_EGRESS_TLS_POOL_MAX` 和 `NOW_PORTAL_TLS_IDLE_MAX` 均默认 128。这些是本地运行环境配置，不是 URL 或表单字段。
+- **SSE 与计费：**OpenCtrl 仍为 2.2.1，继续使用相同的 `/api/v2` 和 IPC 累计计数，流量计费保持独立于日志、连接重试及 Prelude 策略。
+
+升级兼容客户端并备份节点状态后执行：
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.2.1 --nowhere-version v3.3.0
+```
+
+Windows：`install.ps1 update nowhere -OpenCtrlVersion v2.2.1 -NowhereVersion v3.3.0 -Yes`。
+
+上游依据：[3.1.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.1.0)、[3.2.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.2.0)、[3.3.0](https://github.com/NodePassProject/Nowhere/releases/tag/v3.3.0)、[3.3 配置文档](https://github.com/NodePassProject/Nowhere/blob/v3.3.0/docs/configuration.md)。
+
+## 历史版本：Nowhere 3.0.1 / OpenCtrl 2.2.1
+
+Nowhere 3 与所有 2.x 对端不兼容，包括关闭 Morph 的连接，必须同步升级所有对端。OpenCtrl 2.2+ 要求 Nowhere 3+，安装器会在停止服务前拒绝不匹配的版本组合。
+
+- 共享密钥必须为 32 位小写十六进制。需要主动生成并向所有对端分发同一密钥，面板不会自动替换旧密钥。
+- Portal 使用 `out=direct`、`out=egress` 或 `out=[USER:PASS@]HOST:PORT`。旧 `next` 路由需要迁移为 Egress 拓扑，出口 `socks` 改为 `out`。导入和导出会拒绝仍启用的旧路由，避免静默变成直连。
+- `dial` 与 `dial4`/`dial6` 互斥。`out=egress` 必须启用 QUIC，并禁止显式源地址绑定，包括 `auto`。
+- Morph 默认值为 `1`，ALPN 固定为 `nw3`。Portal 不再使用 `up/down/mux/sni/pin/log`；Vector 只选择一种传输协议，本地 SOCKS 监听参数改为 `in`。
+- 订阅使用 `nowhere://KEY@HOST:PORT?net=tcp|udp&morph=1`，TCP 和 QUIC 分别输出链接。备份格式升级为 5，包含 `out/dial4/dial6`，旧备份仍须满足新版参数校验。
+- TLS 默认验证 CA 和主机名，也可指定准确的 SHA-256 指纹。Vector 导出窗口支持填写可信指纹连接自签名证书。临时证书会随 Portal 重启更换，需要稳定指纹时使用固定的 `tls=2` 证书。
+- OpenCtrl API 仍为 `/api/v2`，保留字段 `config` 为空，以命令 URL 为准。显式空 config 清除旧展开配置，缺失 config 则保留已存配置。
+- OpenCtrl 2.2 默认每 **1 秒**推送 SSE metrics，并转发子进程原始 stdout/stderr，包括证书指纹。流量继续依赖 IPC 累计计数，与日志完全独立；进程已启动不代表 IPC 已就绪。
+- Nowhere 3.0.1 的 `NOW_MORPH_TCP_PRELUDE` 默认 `fade`，还可通过本地环境选择 `full8` 或 `low7`。
+
+安装器直接升级二进制，不再检查旧实例兼容性。保留已有配置和密钥，备份控制器状态并检查升级后的 API；健康检查失败时恢复原部署。
+
+兼容配置可使用：
+
+```bash
+sudo nowhere-ctl update --openctrl-version v2.2.1 --nowhere-version v3.0.1
+```
+
+Windows：`install.ps1 update nowhere -OpenCtrlVersion v2.2.1 -NowhereVersion v3.0.1 -Yes`。
+
+上游版本：[Nowhere v3.0.1](https://github.com/NodePassProject/Nowhere/releases/tag/v3.0.1)、[OpenCtrl v2.2.1](https://github.com/NodePassProject/OpenCtrl/releases/tag/v2.2.1)。
+
 ## 升级前准备
 
 1. 在 NowhereDash 的数据导入/导出页面导出 Portal-only 备份（如当前版本提供该入口）。
@@ -46,7 +112,7 @@ sudo /tmp/nowheredash-install.sh update dash --non-interactive
 
 手动二进制部署时，请先停止服务，替换 `nowheredash` 二进制，再重新启动。保留原工作目录、`.env`、`db/` 和 `logs/`。
 
-## Nowhere 2.0.x 升级至 2.1.1 / OpenCtrl 2.1.0
+## 历史版本：Nowhere 2.0.x 升级至 2.1.1 / OpenCtrl 2.1.0
 
 节点升级入口是 `sudo nowhere-ctl update`，端点页面复制的升级命令也会运行安装器的 `update nowhere`。`openctrl` 是同一节点安装目标的别名；两种写法都会一起下载、校验和替换 OpenCtrl 与 Nowhere。未指定版本时使用各自最新稳定 Release，沿用已有监听地址、API Key、实例配置及元数据。
 

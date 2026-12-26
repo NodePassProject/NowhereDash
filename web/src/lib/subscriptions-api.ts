@@ -17,6 +17,8 @@ export interface PortalOption {
   tcpFamily?: string;
   udpFamily?: string;
   morph?: string;
+  grade?: string;
+  cipher?: string;
   sharedKey?: string;
   network?: string;
   alpn?: string;

@@ -1,6 +1,8 @@
 package endpoint
 
 import (
+	"NowhereDash/internal/agent"
+	"NowhereDash/internal/models"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -26,8 +28,35 @@ var (
 
 // RegistrationClaims are bound to a short-lived installer token.
 type RegistrationClaims struct {
-	Name      string
-	ExpiresAt time.Time
+	Name           string
+	ExpiresAt      time.Time
+	ConnectionMode string
+	Certificate    agent.CertificateConfig
+}
+
+func (s *RegistrationTokenStore) IssueWithOptions(name, mode string, certificate agent.CertificateConfig) (string, RegistrationClaims, error) {
+	if mode == "" {
+		mode = "direct"
+	}
+	if mode != "direct" && mode != "agent" {
+		return "", RegistrationClaims{}, errors.New("invalid connection mode")
+	}
+	if err := certificate.Validate(); err != nil {
+		return "", RegistrationClaims{}, err
+	}
+	if certificate.Provider == "certbot" && mode != "agent" {
+		return "", RegistrationClaims{}, errors.New("Certbot requires Agent mode")
+	}
+	token, claims, err := s.Issue(name)
+	if err != nil {
+		return "", claims, err
+	}
+	claims.ConnectionMode, claims.Certificate = mode, certificate
+	digest := sha256.Sum256([]byte(token))
+	s.mu.Lock()
+	s.tokens[digest].claims = claims
+	s.mu.Unlock()
+	return token, claims, nil
 }
 
 type registrationTokenEntry struct {
@@ -153,10 +182,11 @@ func (s *RegistrationTokenStore) Use(token string, fn func(RegistrationClaims) e
 
 // InstallerRegistrationRequest is submitted by install.sh after OpenCtrl starts.
 type InstallerRegistrationRequest struct {
-	Token    string `json:"token"`
-	APIURL   string `json:"apiUrl"`
-	APIKey   string `json:"apiKey"`
-	Hostname string `json:"hostname,omitempty"`
+	Token      string `json:"token"`
+	APIURL     string `json:"apiUrl"`
+	APIKey     string `json:"apiKey"`
+	Hostname   string `json:"hostname,omitempty"`
+	PublicHost string `json:"publicHost,omitempty"`
 }
 
 // BuildInstallerEndpointRequest validates installer-controlled data and splits
@@ -196,11 +226,15 @@ func BuildInstallerEndpointRequest(req InstallerRegistrationRequest) (CreateEndp
 		}
 	}
 
+	if req.PublicHost != "" && !models.ValidAdvertisedHost(req.PublicHost) {
+		return CreateEndpointRequest{}, errors.New("invalid node public host")
+	}
 	baseURL := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
 	return CreateEndpointRequest{
-		URL:      baseURL,
-		APIPath:  nowhere.NormalizeAPIPath(parsed.Path),
-		APIKey:   apiKey,
-		Hostname: hostname,
+		URL:        baseURL,
+		APIPath:    nowhere.NormalizeAPIPath(parsed.Path),
+		APIKey:     apiKey,
+		Hostname:   hostname,
+		PublicHost: strings.Trim(req.PublicHost, "[]"),
 	}, nil
 }

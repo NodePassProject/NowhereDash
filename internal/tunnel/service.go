@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"NowhereDash/internal/endpointtraffic"
+	"NowhereDash/internal/management"
 	"NowhereDash/internal/models"
 	"NowhereDash/internal/nowhere"
 	"NowhereDash/internal/subscription"
@@ -9,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -75,6 +75,7 @@ func portalFromRequest(req PortalRequest) models.Tunnel {
 		ListenPort: strings.TrimSpace(req.ListenPort),
 		TCPPort:    req.TCPPort, UDPPort: req.UDPPort,
 		TCPFamily: req.TCPFamily, UDPFamily: req.UDPFamily, Morph: req.Morph,
+		Grade: req.Grade, Cipher: req.Cipher,
 		SharedKey:      stringPointer(req.SharedKey),
 		Network:        stringPointer(req.Network),
 		TLSMode:        models.TLSMode(req.TLSMode),
@@ -84,6 +85,9 @@ func portalFromRequest(req PortalRequest) models.Tunnel {
 		Rate:           req.Rate,
 		Etar:           req.Etar,
 		Dial:           stringPointer(req.Dial),
+		Dial4:          stringPointer(req.Dial4),
+		Dial6:          stringPointer(req.Dial6),
+		Out:            stringPointer(req.Out),
 		Socks:          stringPointer(req.Socks),
 		Next:           stringPointer(req.Next),
 		Up:             stringPointer(req.Up),
@@ -141,6 +145,7 @@ var createdPortalAssignmentColumns = []string{
 	"listen_host",
 	"listen_port",
 	"tcp_port", "udp_port", "tcp_family", "udp_family", "morph",
+	"grade", "cipher",
 	"tls_mode",
 	"cert_path",
 	"key_path",
@@ -156,6 +161,7 @@ var createdPortalAssignmentColumns = []string{
 	"alpn",
 	"etar",
 	"dial",
+	"dial4", "dial6", "out",
 	"socks",
 	"next",
 	"up",
@@ -211,6 +217,11 @@ func (s *Service) persistCreatedPortal(tunnel *models.Tunnel) error {
 }
 
 func (s *Service) CreatePortal(req PortalRequest) (*models.Tunnel, error) {
+	endpointID, err := management.ResolveEndpoint(s.db, req.EndpointID)
+	if err != nil {
+		return nil, err
+	}
+	req.EndpointID = endpointID
 	tunnel := portalFromRequest(req)
 	if err := nowhere.ValidatePortalTunnel(tunnel); err != nil {
 		return nil, err
@@ -255,6 +266,11 @@ func (s *Service) CreatePortal(req PortalRequest) (*models.Tunnel, error) {
 }
 
 func (s *Service) CreatePortalURL(endpointID int64, rawURL, name string) (*models.Tunnel, error) {
+	resolvedID, err := management.ResolveEndpoint(s.db, endpointID)
+	if err != nil {
+		return nil, err
+	}
+	endpointID = resolvedID
 	parsed, err := nowhere.ParsePortalURL(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, err
@@ -269,8 +285,10 @@ func (s *Service) CreatePortalURL(endpointID int64, rawURL, name string) (*model
 		ListenPort: parsed.ListenPort, SharedKey: value(parsed.SharedKey), Network: value(parsed.Network),
 		TCPPort: parsed.TCPPort, UDPPort: parsed.UDPPort,
 		TCPFamily: parsed.TCPFamily, UDPFamily: parsed.UDPFamily, Morph: parsed.Morph,
+		Grade: parsed.Grade, Cipher: parsed.Cipher,
 		TLSMode: parsed.TLSMode, CertPath: value(parsed.CertPath), KeyPath: value(parsed.KeyPath),
 		ALPN: value(parsed.ALPN), Rate: parsed.Rate, Etar: parsed.Etar, Dial: value(parsed.Dial),
+		Dial4: value(parsed.Dial4), Dial6: value(parsed.Dial6), Out: value(parsed.Out),
 		Socks: value(parsed.Socks), Next: value(parsed.Next), Up: value(parsed.Up), Down: value(parsed.Down),
 		Mux: value(parsed.Mux), Sni: value(parsed.Sni), Pin: value(parsed.Pin), LogLevel: parsed.LogLevel,
 		EnableStore: true,
@@ -283,6 +301,41 @@ func value(pointer *string) string {
 		return ""
 	}
 	return *pointer
+}
+
+// EnableEgressOutlet changes only the outlet and removes incompatible source bindings.
+func (s *Service) EnableEgressOutlet(id int64) (*models.Tunnel, error) {
+	var existing models.Tunnel
+	if err := s.db.Where("id = ? AND type = ?", id, models.TunnelTypePortal).First(&existing).Error; err != nil {
+		return nil, err
+	}
+	if value(existing.Out) == "egress" {
+		return &existing, nil
+	}
+	req := PortalRequest{
+		Name: existing.Name, EndpointID: existing.EndpointID,
+		ListenHost: existing.ListenHost, ListenPort: existing.ListenPort,
+		TCPPort: existing.TCPPort, UDPPort: existing.UDPPort,
+		TCPFamily: existing.TCPFamily, UDPFamily: existing.UDPFamily,
+		SharedKey: value(existing.SharedKey), Network: value(existing.Network),
+		Morph: existing.Morph, Grade: existing.Grade, Cipher: existing.Cipher,
+		TLSMode: existing.TLSMode, CertPath: value(existing.CertPath), KeyPath: value(existing.KeyPath),
+		ALPN: value(existing.ALPN), Rate: existing.Rate, Etar: existing.Etar,
+		Out: "egress", Sni: value(existing.Sni), Pin: value(existing.Pin),
+		LogLevel: existing.LogLevel, Restart: existing.Restart != nil && *existing.Restart,
+		EnableStore: existing.EnableLogStore, Tags: existing.Tags, Peer: existing.Peer,
+	}
+	updated, err := s.UpdatePortal(id, req)
+	if err != nil {
+		return nil, err
+	}
+	if existing.Status == models.TunnelStatusStopped && updated.InstanceID != nil {
+		if err := s.ControlTunnel(TunnelActionRequest{InstanceID: *updated.InstanceID, Action: "stop"}); err != nil {
+			return nil, err
+		}
+		updated.Status = models.TunnelStatusStopped
+	}
+	return updated, nil
 }
 
 func (s *Service) UpdatePortal(id int64, req PortalRequest) (*models.Tunnel, error) {
@@ -410,13 +463,11 @@ func (s *Service) GetTunnelsWithPagination(params TunnelQueryParams) (*TunnelLis
 		return nil, err
 	}
 	for index := range rows {
-		if rows[index].PortalHost == "" {
-			var endpointURL string
-			_ = s.db.Model(&models.Endpoint{}).Where("id = ?", rows[index].EndpointID).Pluck("url", &endpointURL).Error
-			if parsed, parseErr := url.Parse(endpointURL); parseErr == nil {
-				rows[index].PortalHost = parsed.Hostname()
-			}
+		var endpoint models.Endpoint
+		if s.db.First(&endpoint, rows[index].EndpointID).Error == nil {
+			rows[index].PortalHost = endpoint.BusinessHost()
 		}
+
 		if vectorURL, buildErr := nowhere.BuildVectorURL(rows[index].Tunnel, rows[index].PortalHost, "127.0.0.1:1080"); buildErr == nil {
 			rows[index].VectorURL = vectorURL
 		}
@@ -453,8 +504,13 @@ func (s *Service) DeleteTunnel(id int64) error {
 		if err := tx.Delete(&models.Tunnel{}, tunnel.ID).Error; err != nil {
 			return err
 		}
-		s.updateEndpointTunnelCount(tunnel.EndpointID)
-		return nil
+		// Use the same transaction: the default SQLite pool has one connection.
+		// Querying through s.db here waits forever for the connection held by tx.
+		var count int64
+		if err := tx.Model(&models.Tunnel{}).Where("endpoint_id = ? AND type = ?", tunnel.EndpointID, models.TunnelTypePortal).Count(&count).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.Endpoint{}).Where("id = ?", tunnel.EndpointID).Update("tunnel_count", count).Error
 	})
 }
 

@@ -3,7 +3,6 @@ name: Docker CI (release)
 on:
   push:
     tags: [ 'v*.*.*' ]
-    branches: [ main ]
 
 jobs:
   build-and-push:
@@ -13,7 +12,7 @@ jobs:
       packages: write
     
     # 过滤掉 beta 标签，只处理正式版本
-    if: ${{ !contains(github.ref, 'beta') }}
+    if: ${{ !contains(github.ref_name, '-') }}
 
     steps:
       - name: Checkout

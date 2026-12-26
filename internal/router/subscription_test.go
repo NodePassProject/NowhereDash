@@ -6,6 +6,7 @@ import (
 	"NowhereDash/internal/middleware"
 	"NowhereDash/internal/models"
 	"NowhereDash/internal/subscription"
+	"encoding/base64"
 	"fmt"
 	"mime"
 	"net/http"
@@ -90,16 +91,28 @@ func TestSubscriptionRouteAuthenticationAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("external subscription status=%d body=%q", externalResponse.Code, externalResponse.Body.String())
 	}
 	assertNoStoreHeaders(t, externalResponse)
+	for _, query := range []string{"target=shadowrocket", "type=Shadowrocket", "client=shadowrocket", "flag=shadowrocket", "target=v2rayn", "type=anywhere&target=shadowrocket"} {
+		response := httptest.NewRecorder()
+		r.ServeHTTP(response, httptest.NewRequest(http.MethodGet, external.SubscriptionURL+"&"+query, nil))
+		want := externalURI + "\n"
+		if !strings.Contains(query, "v2rayn") && !strings.Contains(query, "anywhere") {
+			want = base64.StdEncoding.EncodeToString([]byte(want))
+		}
+		if response.Code != http.StatusOK || response.Body.String() != want {
+			t.Fatalf("%s: status=%d body=%q", query, response.Code, response.Body.String())
+		}
+		assertNoStoreHeaders(t, response)
+	}
 
 	endpoint := models.Endpoint{Name: "master", URL: "master://portal.example:10101", Hostname: "portal.example", APIPath: "/api/v2", APIKey: "key"}
 	if err := db.Create(&endpoint).Error; err != nil {
 		t.Fatal(err)
 	}
-	key, network := "secret", "tcp"
+	key, network := "0123456789abcdef0123456789abcdef", "tcp"
 	portal := models.Tunnel{
 		Name: "portal", EndpointID: endpoint.ID, Type: models.TunnelTypePortal,
 		Status: models.TunnelStatusRunning, ListenHost: "*", ListenPort: "20001",
-		CommandLine: "portal://secret@:20001", SharedKey: &key, Network: &network,
+		CommandLine: "portal://0123456789abcdef0123456789abcdef@:20001", SharedKey: &key, Network: &network,
 	}
 	if err := db.Create(&portal).Error; err != nil {
 		t.Fatal(err)

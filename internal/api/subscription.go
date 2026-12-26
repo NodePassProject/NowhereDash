@@ -2,9 +2,11 @@ package api
 
 import (
 	"NowhereDash/internal/subscription"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -158,7 +160,17 @@ func (h *SubscriptionHandler) HandlePublicPortal(c *gin.Context) {
 	for key, value := range rendered.Headers {
 		c.Header(key, value)
 	}
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(rendered.Content))
+	content := rendered.Content
+	// Match Avaulon client-target precedence; encode only successful responses.
+	for _, name := range []string{"type", "target", "client", "flag"} {
+		if target := strings.TrimSpace(c.Query(name)); target != "" {
+			if strings.EqualFold(target, "shadowrocket") {
+				content = base64.StdEncoding.EncodeToString([]byte(content))
+			}
+			break
+		}
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(content))
 }
 
 func subscriptionID(c *gin.Context) (int64, bool) {

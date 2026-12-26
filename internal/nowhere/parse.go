@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"net"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -24,6 +23,8 @@ type TunnelConfig struct {
 	TCPFamily  string  `json:"tcpFamily"`
 	UDPFamily  string  `json:"udpFamily"`
 	Morph      string  `json:"morph"`
+	Grade      string  `json:"grade"`
+	Cipher     string  `json:"cipher"`
 	SharedKey  string  `json:"sharedKey"`
 	Network    string  `json:"network"`
 	TLSMode    string  `json:"tlsMode"`
@@ -33,6 +34,9 @@ type TunnelConfig struct {
 	Rate       string  `json:"rate"`
 	Etar       string  `json:"etar"`
 	Dial       string  `json:"dial"`
+	Dial4      string  `json:"dial4"`
+	Dial6      string  `json:"dial6"`
+	Out        string  `json:"out"`
 	Socks      string  `json:"socks"`
 	Next       string  `json:"next"`
 	Up         string  `json:"up"`
@@ -82,8 +86,8 @@ func PortalConfigURL(configLine *string) string {
 }
 
 var portalQueryDefaults = map[string]string{
-	"tls": "1", "morph": "0", "rate": "0", "etar": "0",
-	"dial": "auto", "socks": "none", "next": "none",
+	"tls": "1", "morph": "1", "rate": "0", "etar": "0", "out": "direct",
+	"grade": "core", "cipher": "aes",
 }
 
 func withoutAuthorityCredential(value string) string {
@@ -91,6 +95,14 @@ func withoutAuthorityCredential(value string) string {
 		return value[separator+1:]
 	}
 	return value
+}
+
+func setMorphQuery(query url.Values, tunnel models.Tunnel) {
+	query.Set("morph", valueOr(tunnel.Morph, "1"))
+	if query.Get("morph") != "0" {
+		query.Set("grade", valueOr(tunnel.Grade, "core"))
+		query.Set("cipher", valueOr(tunnel.Cipher, "aes"))
+	}
 }
 
 func comparablePortalQuery(parsed *url.URL) (url.Values, error) {
@@ -106,32 +118,27 @@ func comparablePortalQuery(parsed *url.URL) (url.Values, error) {
 		}
 		values.Set(key, value)
 	}
-	if values.Get("socks") != "none" {
-		endpoint, err := parseSocksEndpoint(query.Get("socks"), false)
+	if out := values.Get("out"); out != "direct" && out != "egress" {
+		endpoint, err := parseSocksEndpoint(query.Get("out"), false)
 		if err != nil {
 			return nil, err
 		}
-		values.Set("socks", endpoint)
+		values.Set("out", endpoint)
 	}
-	if next := values.Get("next"); next != "none" {
-		parsedNext, err := url.Parse("vector://" + withoutAuthorityCredential(next))
-		if err != nil {
-			return nil, err
+	if values.Get("out") != "egress" {
+		keys := []string{"dial"}
+		if query.Has("dial4") || query.Has("dial6") {
+			keys = []string{"dial4", "dial6"}
 		}
-		endpoint, err := parseServiceEndpoint(parsedNext, false)
-		if err != nil {
-			return nil, err
-		}
-		values.Set("next", endpoint.Canonical())
-		for key, fallback := range map[string]string{"up": endpoint.DefaultCarrier(), "down": endpoint.DefaultCarrier(), "mux": "0", "sni": "none", "pin": "none"} {
+		for _, key := range keys {
 			value := query.Get(key)
 			if value == "" {
-				value = fallback
+				value = "auto"
+			}
+			if ip, err := netip.ParseAddr(value); err == nil {
+				value = ip.String()
 			}
 			values.Set(key, value)
-		}
-		if values.Get("up") == "udp" && values.Get("down") == "udp" {
-			values.Set("mux", "0")
 		}
 	}
 	for _, key := range []string{"rate", "etar"} {
@@ -141,6 +148,10 @@ func comparablePortalQuery(parsed *url.URL) (url.Values, error) {
 	}
 	if ip, err := netip.ParseAddr(values.Get("dial")); err == nil {
 		values.Set("dial", ip.String())
+	}
+	if values.Get("morph") == "0" {
+		values.Del("grade")
+		values.Del("cipher")
 	}
 	return values, nil
 }
@@ -228,17 +239,14 @@ func ParseInstanceTunnel(instance InstanceResult) *models.Tunnel {
 		// These values are intentionally absent or credential-stripped in the
 		// effective URL, so retain their submitted form for later edits.
 		tunnel.LogLevel = commandTunnel.LogLevel
-		if commandTunnel.Socks != nil && strings.Contains(*commandTunnel.Socks, "@") {
-			tunnel.Socks = commandTunnel.Socks
-		}
-		if commandTunnel.Next != nil && *commandTunnel.Next != "none" {
-			tunnel.Next = commandTunnel.Next
+		if commandTunnel.Out != nil && strings.Contains(*commandTunnel.Out, "@") {
+			tunnel.Out = commandTunnel.Out
 		}
 	}
 	tunnel.CommandLine = strings.TrimSpace(instance.URL)
 	if configURL := MatchingPortalConfigURL(instance.URL, instance.Config); configURL != "" {
 		tunnel.ConfigLine = &configURL
-	} else if instance.Config != nil && strings.TrimSpace(*instance.Config) != "" {
+	} else if instance.Config != nil {
 		staleConfig := ""
 		tunnel.ConfigLine = &staleConfig
 	}
@@ -286,10 +294,12 @@ func ApplyInstanceConfig(tunnel *models.Tunnel, instance InstanceResult) {
 	tunnel.TCPPort, tunnel.UDPPort = parsed.TCPPort, parsed.UDPPort
 	tunnel.TCPFamily, tunnel.UDPFamily = parsed.TCPFamily, parsed.UDPFamily
 	tunnel.Morph = parsed.Morph
+	tunnel.Grade, tunnel.Cipher = parsed.Grade, parsed.Cipher
 	tunnel.ALPN = parsed.ALPN
 	tunnel.Rate = parsed.Rate
 	tunnel.Etar = parsed.Etar
 	tunnel.Dial = parsed.Dial
+	tunnel.Dial4, tunnel.Dial6, tunnel.Out = parsed.Dial4, parsed.Dial6, parsed.Out
 	tunnel.Socks = parsed.Socks
 	tunnel.Next = parsed.Next
 	tunnel.Up = parsed.Up
@@ -335,11 +345,13 @@ func ParseTunnelURL(rawURL string) *models.Tunnel {
 		tunnel.Type = ""
 		return tunnel
 	}
-	morph := "0"
+	morph := "1"
 	if query.Has("morph") {
 		morph = query.Get("morph")
 	}
 	tunnel.Morph = &morph
+	tunnel.Grade = stringPtr(valueOr(stringPtr(query.Get("grade")), "core"))
+	tunnel.Cipher = stringPtr(valueOr(stringPtr(query.Get("cipher")), "aes"))
 
 	tlsMode := query.Get("tls")
 	if tlsMode == "" {
@@ -349,7 +361,7 @@ func ParseTunnelURL(rawURL string) *models.Tunnel {
 	tunnel.CertPath = stringPtr(query.Get("crt"))
 	tunnel.KeyPath = stringPtr(query.Get("key"))
 
-	alpn := "nw2"
+	alpn := "nw3"
 	tunnel.ALPN = &alpn
 
 	if rate := int64Ptr(query.Get("rate")); rate != nil {
@@ -365,49 +377,30 @@ func ParseTunnelURL(rawURL string) *models.Tunnel {
 		tunnel.Etar = &zero
 	}
 
-	dial := query.Get("dial")
-	if dial == "" {
-		dial = "auto"
+	out := query.Get("out")
+	if !query.Has("out") {
+		out = "direct"
 	}
-	tunnel.Dial = &dial
-	socks := query.Get("socks")
-	if socks == "" {
-		socks = "none"
+	tunnel.Out = &out
+	if out != "egress" {
+		if query.Has("dial4") || query.Has("dial6") {
+			tunnel.Dial4 = stringPtr(valueOrQuery(query, "dial4", "auto"))
+			tunnel.Dial6 = stringPtr(valueOrQuery(query, "dial6", "auto"))
+			if query.Has("dial") {
+				tunnel.Dial = stringPtr(query.Get("dial"))
+			}
+		} else {
+			tunnel.Dial = stringPtr(valueOrQuery(query, "dial", "auto"))
+		}
 	}
-	tunnel.Socks = &socks
-	next := query.Get("next")
-	if next == "" {
-		next = "none"
-	}
-	tunnel.Next = &next
-
-	up := query.Get("up")
-	if up == "" {
-		up = nextDefaultCarrier(tunnel.Next)
-	}
-	tunnel.Up = &up
-	down := query.Get("down")
-	if down == "" {
-		down = nextDefaultCarrier(tunnel.Next)
-	}
-	tunnel.Down = &down
-	mux := query.Get("mux")
-	if mux == "" {
-		mux = "0"
-	}
-	if next != "none" && up == "udp" && down == "udp" && mux == "1" {
-		mux = "0"
-	}
-	tunnel.Mux = stringPtr(mux)
-	tunnel.Sni = stringPtr(query.Get("sni"))
-	tunnel.Pin = stringPtr(query.Get("pin"))
-
-	logLevel := query.Get("log")
-	if logLevel == "" {
-		logLevel = "info"
-	}
-	tunnel.LogLevel = models.LogLevel(logLevel)
 	return tunnel
+}
+
+func valueOrQuery(query url.Values, key, fallback string) string {
+	if query.Has(key) {
+		return query.Get(key)
+	}
+	return fallback
 }
 
 // ValidatePortalTunnel applies Nowhere's Portal URL rules before OpenCtrl is
@@ -416,14 +409,20 @@ func ValidatePortalTunnel(tunnel models.Tunnel) error {
 	if tunnel.Type != models.TunnelTypePortal {
 		return fmt.Errorf("only portal instances are supported")
 	}
-	if tunnel.SharedKey == nil || len([]byte(*tunnel.SharedKey)) == 0 || len([]byte(*tunnel.SharedKey)) > 255 {
-		return fmt.Errorf("shared key must contain 1 to 255 bytes")
+	if tunnel.SharedKey == nil || !ValidSharedKey(*tunnel.SharedKey) {
+		return fmt.Errorf("Nowhere 3 shared key must be exactly 32 lowercase hexadecimal characters; generate a new key and update all peers")
 	}
 	if err := EndpointFromTunnel(tunnel).Validate(true); err != nil {
 		return err
 	}
 	if tunnel.Morph != nil && *tunnel.Morph != "0" && *tunnel.Morph != "1" {
 		return fmt.Errorf("morph must be 0 or 1")
+	}
+	if grade := valueOr(tunnel.Grade, "core"); grade != "core" && grade != "full" {
+		return fmt.Errorf("grade must be core or full")
+	}
+	if cipher := valueOr(tunnel.Cipher, "aes"); cipher != "aes" && cipher != "chacha" {
+		return fmt.Errorf("cipher must be aes or chacha")
 	}
 	tlsMode := string(tunnel.TLSMode)
 	if tlsMode == "" {
@@ -447,62 +446,53 @@ func ValidatePortalTunnel(tunnel models.Tunnel) error {
 		return fmt.Errorf("etar must be an integer between 0 and 2147483647")
 	}
 
-	dial := valueOr(tunnel.Dial, "auto")
-	if dial != "auto" && net.ParseIP(dial) == nil {
-		return fmt.Errorf("dial must be auto or a local IP address")
+	if valueOr(tunnel.Next, "none") != "none" || valueOr(tunnel.Socks, "none") != "none" {
+		return fmt.Errorf("Nowhere 3 removed next and socks; configure out=direct, out=egress, or a SOCKS5 endpoint")
 	}
-	socks := valueOr(tunnel.Socks, "none")
-	next := valueOr(tunnel.Next, "none")
-	if socks == "" || next == "" {
-		return fmt.Errorf("socks and next cannot be empty; use none to disable them")
-	}
-	if socks != "none" && next != "none" {
-		return fmt.Errorf("socks and next are mutually exclusive")
-	}
-	if socks != "none" {
-		if _, err := parseSocksEndpoint(socks, false); err != nil {
+	out := valueOr(tunnel.Out, "direct")
+	if out == "egress" {
+		if tunnel.Dial != nil || tunnel.Dial4 != nil || tunnel.Dial6 != nil {
+			return fmt.Errorf("out=egress conflicts with explicit dial settings")
+		}
+	} else {
+		if out != "direct" {
+			if _, err := parseSocksEndpoint(out, false); err != nil {
+				return err
+			}
+		}
+		if err := validateDialPolicy(tunnel); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	if next != "none" {
-		endpoint, err := parseNextEndpoint(next)
-		if err != nil {
-			return err
-		}
-		for name, transport := range map[string]string{"up": valueOr(tunnel.Up, endpoint.DefaultCarrier()), "down": valueOr(tunnel.Down, endpoint.DefaultCarrier())} {
-			if transport != "mix" && transport != "tcp" && transport != "udp" {
-				return fmt.Errorf("%s must be mix, tcp, or udp", name)
-			}
-			if (transport != "udp" && endpoint.TCPPort == "") || (transport != "tcp" && endpoint.UDPPort == "") {
-				return fmt.Errorf("%s selects a carrier missing from the next endpoint", name)
-			}
-		}
-		mux := valueOr(tunnel.Mux, "0")
-		if mux != "0" && mux != "1" {
-			return fmt.Errorf("mux must be 0 or 1")
-		}
-		if err := validateSNI(valueOr(tunnel.Sni, "none")); err != nil {
-			return err
-		}
-		if tunnel.Pin != nil && *tunnel.Pin != "" && *tunnel.Pin != "none" {
-			if len(*tunnel.Pin) != 64 || strings.ToLower(*tunnel.Pin) != *tunnel.Pin {
-				return fmt.Errorf("pin must be a lowercase SHA-256 value")
-			}
-			if _, err := hex.DecodeString(*tunnel.Pin); err != nil {
-				return fmt.Errorf("pin must be a lowercase SHA-256 value")
-			}
-		}
+func ValidSharedKey(key string) bool {
+	if len(key) != 32 || strings.ToLower(key) != key {
+		return false
 	}
+	_, err := hex.DecodeString(key)
+	return err == nil
+}
 
-	logLevel := string(tunnel.LogLevel)
-	if logLevel == "" {
-		logLevel = "info"
+func validateDialPolicy(tunnel models.Tunnel) error {
+	if tunnel.Dial != nil && (tunnel.Dial4 != nil || tunnel.Dial6 != nil) {
+		return fmt.Errorf("dial and dial4/dial6 are mutually exclusive")
 	}
-	switch logLevel {
-	case "none", "debug", "info", "warn", "error":
-	default:
-		return fmt.Errorf("invalid log level")
+	for _, entry := range []struct {
+		name  string
+		value *string
+	}{{"dial", tunnel.Dial}, {"dial4", tunnel.Dial4}, {"dial6", tunnel.Dial6}} {
+		if entry.value == nil {
+			continue
+		}
+		if *entry.value == "auto" {
+			continue
+		}
+		ip, err := netip.ParseAddr(*entry.value)
+		if err != nil || ip.Zone() != "" || (entry.name == "dial4" && !ip.Is4()) || (entry.name == "dial6" && (!ip.Is6() || ip.Is4In6())) {
+			return fmt.Errorf("%s must be auto or a matching IP literal", entry.name)
+		}
 	}
 	return nil
 }
@@ -518,7 +508,7 @@ func BuildTunnelURLs(tunnel models.Tunnel) string {
 	}
 
 	query := url.Values{}
-	query.Set("morph", valueOr(tunnel.Morph, "0"))
+	setMorphQuery(query, tunnel)
 	tlsMode := string(tunnel.TLSMode)
 	if tlsMode == "" {
 		tlsMode = "1"
@@ -534,30 +524,15 @@ func BuildTunnelURLs(tunnel models.Tunnel) string {
 	if tunnel.Etar != nil {
 		setIntQuery(query, "etar", tunnel.Etar, 0)
 	}
-	if dial := valueOr(tunnel.Dial, ""); dial != "" {
-		query.Set("dial", dial)
-	}
-
-	socks := valueOr(tunnel.Socks, "")
-	next := valueOr(tunnel.Next, "none")
-	if socks != "" {
-		query.Set("socks", socks)
-	}
-	query.Set("next", next)
-	if next != "none" {
-		up := valueOr(tunnel.Up, nextDefaultCarrier(tunnel.Next))
-		down := valueOr(tunnel.Down, nextDefaultCarrier(tunnel.Next))
-		query.Set("up", up)
-		query.Set("down", down)
-		mux := valueOr(tunnel.Mux, "0")
-		if up == "udp" && down == "udp" {
-			mux = "0"
+	query.Set("out", valueOr(tunnel.Out, "direct"))
+	if query.Get("out") != "egress" {
+		if tunnel.Dial4 != nil || tunnel.Dial6 != nil {
+			query.Set("dial4", valueOr(tunnel.Dial4, "auto"))
+			query.Set("dial6", valueOr(tunnel.Dial6, "auto"))
+		} else {
+			query.Set("dial", valueOr(tunnel.Dial, "auto"))
 		}
-		query.Set("mux", mux)
-		query.Set("sni", valueOr(tunnel.Sni, "none"))
-		query.Set("pin", valueOr(tunnel.Pin, "none"))
 	}
-	query.Set("log", string(NormalizeLogLevel(tunnel.LogLevel)))
 	parsed.RawQuery = encodeNativeQuery(query)
 	return parsed.String()
 }
@@ -591,6 +566,8 @@ func TunnelToMap(tunnel *models.Tunnel) map[string]interface{} {
 		"tcp_family":      tunnel.TCPFamily,
 		"udp_family":      tunnel.UDPFamily,
 		"morph":           tunnel.Morph,
+		"grade":           tunnel.Grade,
+		"cipher":          tunnel.Cipher,
 		"tls_mode":        tunnel.TLSMode,
 		"log_level":       tunnel.LogLevel,
 		"command_line":    tunnel.CommandLine,
@@ -605,6 +582,9 @@ func TunnelToMap(tunnel *models.Tunnel) map[string]interface{} {
 		"rate":            tunnel.Rate,
 		"etar":            tunnel.Etar,
 		"dial":            tunnel.Dial,
+		"dial4":           tunnel.Dial4,
+		"dial6":           tunnel.Dial6,
+		"out":             tunnel.Out,
 		"socks":           tunnel.Socks,
 		"next":            tunnel.Next,
 		"up":              tunnel.Up,
@@ -637,16 +617,21 @@ func TunnelConfigFromTunnel(tunnel *models.Tunnel) *TunnelConfig {
 		ListenPort: tunnel.ListenPort,
 		TCPPort:    tunnel.TCPPort, UDPPort: tunnel.UDPPort,
 		TCPFamily: tunnel.TCPFamily, UDPFamily: tunnel.UDPFamily,
-		Morph:     valueOr(tunnel.Morph, "0"),
+		Morph:     valueOr(tunnel.Morph, "1"),
+		Grade:     valueOr(tunnel.Grade, "core"),
+		Cipher:    valueOr(tunnel.Cipher, "aes"),
 		SharedKey: valueOr(tunnel.SharedKey, ""),
 		Network:   valueOr(tunnel.Network, "mix"),
 		TLSMode:   string(tunnel.TLSMode),
 		CertPath:  valueOr(tunnel.CertPath, ""),
 		KeyPath:   valueOr(tunnel.KeyPath, ""),
-		ALPN:      "nw2",
+		ALPN:      "nw3",
 		Rate:      intValue(tunnel.Rate),
 		Etar:      intValue(tunnel.Etar),
-		Dial:      valueOr(tunnel.Dial, "auto"),
+		Dial:      valueOr(tunnel.Dial, ""),
+		Dial4:     valueOr(tunnel.Dial4, ""),
+		Dial6:     valueOr(tunnel.Dial6, ""),
+		Out:       valueOr(tunnel.Out, "direct"),
 		Socks:     valueOr(tunnel.Socks, "none"),
 		Next:      valueOr(tunnel.Next, "none"),
 		Up:        valueOr(tunnel.Up, nextDefaultCarrier(tunnel.Next)),
@@ -679,6 +664,8 @@ func (config *TunnelConfig) BuildTunnelConfigURL() string {
 		TCPPort:    config.TCPPort, UDPPort: config.UDPPort,
 		TCPFamily: config.TCPFamily, UDPFamily: config.UDPFamily,
 		Morph:     stringPtr(config.Morph),
+		Grade:     stringPtr(config.Grade),
+		Cipher:    stringPtr(config.Cipher),
 		TLSMode:   models.TLSMode(config.TLSMode),
 		LogLevel:  models.LogLevel(config.LogLevel),
 		SharedKey: stringPtr(config.SharedKey),
@@ -689,6 +676,9 @@ func (config *TunnelConfig) BuildTunnelConfigURL() string {
 		Rate:      int64Ptr(config.Rate),
 		Etar:      int64Ptr(config.Etar),
 		Dial:      stringPtr(config.Dial),
+		Dial4:     stringPtr(config.Dial4),
+		Dial6:     stringPtr(config.Dial6),
+		Out:       stringPtr(config.Out),
 		Socks:     stringPtr(config.Socks),
 		Next:      stringPtr(config.Next),
 		Up:        stringPtr(config.Up),
@@ -726,26 +716,29 @@ func BuildVectorURL(tunnel models.Tunnel, portalHost, socksListener string) (str
 
 	endpoint := EndpointFromTunnel(tunnel)
 	endpoint.Host = portalHost
+	// A Vector endpoint selects exactly one carrier in NW3.
+	if endpoint.TCPPort != "" {
+		tcpEndpoint := endpoint
+		tcpEndpoint.UDPPort = ""
+		if err := tcpEndpoint.Validate(false); err == nil {
+			endpoint = tcpEndpoint
+		} else {
+			endpoint.TCPPort = ""
+		}
+	}
 	if err := endpoint.Validate(false); err != nil {
 		return "", err
 	}
-	transport := endpoint.DefaultCarrier()
 	parsed, err := url.Parse("vector://" + endpoint.Canonical())
 	if err != nil {
 		return "", err
 	}
 	parsed.User = url.User(valueOr(tunnel.SharedKey, ""))
 	query := url.Values{}
-	query.Set("up", transport)
-	query.Set("down", transport)
-	query.Set("mux", "0")
-	query.Set("morph", valueOr(tunnel.Morph, "0"))
-	query.Set("sni", "none")
-	query.Set("pin", "none")
+	setMorphQuery(query, tunnel)
 	setIntQuery(query, "rate", tunnel.Rate, 0)
 	setIntQuery(query, "etar", tunnel.Etar, 0)
-	query.Set("socks", socksListener)
-	query.Set("log", string(NormalizeLogLevel(tunnel.LogLevel)))
+	query.Set("in", socksListener)
 	parsed.RawQuery = encodeNativeQuery(query)
 	return parsed.String(), nil
 }

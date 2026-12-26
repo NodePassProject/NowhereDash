@@ -75,6 +75,10 @@ docker run -d \
 
 ## 配置
 
+面板支持两种部署模式：集中管理多个节点（`MANAGEMENT_MODE=fleet`，默认），或仅管理同机实例（`MANAGEMENT_MODE=local`）。集中管理可逐个端点选择 Dash 主动连接 OpenCtrl，或由轻量 Agent 主动连接 Dash。本机面板使用 `sudo bash install.sh install all --management-mode local --yes` 安装并自动接入本地节点。
+
+Agent 安装表单可选择 Certbot 并填写 ACME 邮箱和域名；生成脚本自动安装 Certbot、签发和部署证书。现有 Certd 保留为另一种证书来源。详见 [Agent、连接方式与本机管理](AGENT-DESIGN.md)。
+
 <details>
 <summary><strong>常用命令行参数</strong></summary>
 
@@ -104,7 +108,7 @@ docker run -d \
 
 ## 开发构建
 
-需要 Go 1.23+、Node.js 20+ 和 pnpm 10+。
+需要 Go 1.23+、Node.js 22+ 和 pnpm 10+。
 
 ```bash
 cd web
@@ -160,3 +164,7 @@ NowhereDash 使用 [GNU General Public License v3.0](../../LICENSE) 许可证。
 <div align="center">
   <sub>Copyright 2026 NodePassProject.</sub>
 </div>
+
+### Certd 证书管理
+
+配置和使用方法见 [Certd 证书管理](CERTD.md)。

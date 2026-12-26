@@ -1,3 +1,4 @@
+import CertdSettings from "@/components/settings/certd-settings";
 import { Tab, Tabs } from "@heroui/react";
 import React from "react";
 import { Icon } from "@iconify/react/dist/offline";
@@ -10,7 +11,7 @@ import LogCleanupSettings from "@/components/settings/log-cleanup-settings";
 import HistoryCleanupSettings from "@/components/settings/history-cleanup-settings";
 
 export default function SettingsPage() {
-  const { t } = useTranslation("settings");
+  const { t, i18n } = useTranslation("settings");
   const [selected, setSelected] = React.useState("security");
 
   // 保存所有更改
@@ -105,6 +106,9 @@ export default function SettingsPage() {
           >
             <NotificationSettings />
           </Tab> */}
+          <Tab key="certificates" title={i18n.language.startsWith("zh") ? "SSL 证书" : "SSL certificates"}>
+            <CertdSettings />
+          </Tab>
           <Tab
             key="logs"
             title={

@@ -2,9 +2,9 @@
 # Next.js应用内置SSE服务，单端口运行
 
 # ========= 前端构建阶段 =========
-FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder
 
-# 使用 Node 20 兼容的 pnpm 版本，避免 latest 拉到要求 Node 22+ 的版本
+# 固定 pnpm 版本；DiceBear v10 要求 Node 22+
 RUN corepack enable && corepack prepare pnpm@10.23.0 --activate
 
 # 设置 pnpm 环境变量，避免交互式提示

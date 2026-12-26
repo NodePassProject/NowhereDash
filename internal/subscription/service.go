@@ -633,6 +633,8 @@ func (s *Service) validateRequest(req UpsertRequest) (validatedRequest, []int64,
 	if !validCarrier(preferences.UpCarrier) || !validCarrier(preferences.DownCarrier) {
 		return validatedRequest{}, nil, nil, errors.New("upCarrier and downCarrier must be tcp or udp")
 	}
+	// NW3 uses one connection carrier for both business directions.
+	preferences.DownCarrier = preferences.UpCarrier
 	tunnelIDs := uniquePositiveIDs(req.TunnelIDs)
 	if len(tunnelIDs) != len(req.TunnelIDs) {
 		return validatedRequest{}, nil, nil, errors.New("tunnelIds must contain unique positive IDs")
@@ -985,6 +987,7 @@ func silentDB(db *gorm.DB) *gorm.DB {
 type carrierCombo struct{ up, down string }
 
 func carrierCombos(network string, preferences Preferences) []carrierCombo {
+	preferences.DownCarrier = preferences.UpCarrier
 	switch strings.ToLower(network) {
 	case "tcp":
 		if !preferences.ExpandCarrierCombos && (preferences.UpCarrier != "tcp" || preferences.DownCarrier != "tcp") {
@@ -1001,15 +1004,14 @@ func carrierCombos(network string, preferences Preferences) []carrierCombo {
 		return []carrierCombo{{up: preferences.UpCarrier, down: preferences.DownCarrier}}
 	}
 	return []carrierCombo{
-		{up: "tcp", down: "tcp"}, {up: "tcp", down: "udp"},
-		{up: "udp", down: "tcp"}, {up: "udp", down: "udp"},
+		{up: "tcp", down: "tcp"}, {up: "udp", down: "udp"},
 	}
 }
 
 func validCarrier(carrier string) bool { return carrier == "tcp" || carrier == "udp" }
 
 func renderPortal(tunnel *models.Tunnel, preferences Preferences) []string {
-	if tunnel.SharedKey == nil || *tunnel.SharedKey == "" {
+	if tunnel.SharedKey == nil || !nowhere.ValidSharedKey(*tunnel.SharedKey) {
 		return nil
 	}
 	hosts := portalHosts(tunnel, preferences.IncludeIPv6)
@@ -1046,15 +1048,18 @@ func renderPortal(tunnel *models.Tunnel, preferences Preferences) []string {
 				name += " | v6"
 			}
 			if len(combos) > 1 {
-				name += " | " + strings.ToUpper(combo.up) + "/" + strings.ToUpper(combo.down)
+				name += " | " + strings.ToUpper(combo.up)
 			}
-			query := "up=" + combo.up + "&down=" + combo.down
-			if combo.up == "tcp" || combo.down == "tcp" {
-				query += "&mux=1"
+			port := endpoint.TCPPort
+			if combo.up == "udp" {
+				port = endpoint.UDPPort
 			}
-			query += "&morph=" + valueOr(tunnel.Morph, "0")
+			query := "net=" + combo.up + "&morph=" + valueOr(tunnel.Morph, "1")
+			if valueOr(tunnel.Morph, "1") != "0" {
+				query += "&grade=" + percentEncode(valueOr(tunnel.Grade, "core")) + "&cipher=" + percentEncode(valueOr(tunnel.Cipher, "aes"))
+			}
 			line := "nowhere://" + percentEncode(*tunnel.SharedKey) + "@" +
-				endpoint.Canonical() + "?" + query + "#" + percentEncode(name)
+				net.JoinHostPort(host, port) + "?" + query + "#" + percentEncode(name)
 			lines = append(lines, line)
 		}
 	}

@@ -17,7 +17,8 @@ import { Icon } from "@iconify/react/dist/offline";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { buildApiUrl } from "@/lib/utils";
+import { apiFetch } from "@/lib/api-client";
+import { getVersion } from "@/lib/version";
 
 const GITHUB_PROXY_PRESETS = [
   "https://ghproxy.com/",
@@ -33,6 +34,10 @@ const GITHUB_PROXY_PRESETS = [
 type TLSMode = "0" | "1" | "2";
 
 interface GuidedInstallForm {
+  connectionMode: "direct" | "agent";
+  certificateProvider: "manual" | "certd" | "certbot";
+  certificateDomain: string;
+  acmeEmail: string;
   certPath: string;
   dashUrl: string;
   keyPath: string;
@@ -74,6 +79,10 @@ function createDefaultName() {
 
 function createDefaultForm(): GuidedInstallForm {
   return {
+    connectionMode: "direct",
+    certificateProvider: "certd",
+    certificateDomain: "",
+    acmeEmail: "",
     certPath: "",
     dashUrl: typeof window === "undefined" ? "" : window.location.origin,
     keyPath: "",
@@ -110,7 +119,8 @@ export default function GuidedAddModal({
   onCopyCommand,
   onOpenChange,
 }: GuidedAddModalProps) {
-  const { t } = useTranslation("endpoints");
+  const { t, i18n } = useTranslation("endpoints");
+  const zh = i18n.language.startsWith("zh");
   const [form, setForm] =
     useState<Readonly<GuidedInstallForm>>(createDefaultForm);
   const [githubProxyChoice, setGithubProxyChoice] = useState("none");
@@ -118,6 +128,7 @@ export default function GuidedAddModal({
   const [generatedCommand, setGeneratedCommand] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [formError, setFormError] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
@@ -126,9 +137,11 @@ export default function GuidedAddModal({
     setCustomGithubProxy("");
     setGeneratedCommand("");
     setExpiresAt("");
+    setFormError("");
   }, [isOpen]);
 
   const invalidateCommand = () => {
+    setFormError("");
     setGeneratedCommand("");
     setExpiresAt("");
   };
@@ -165,8 +178,24 @@ export default function GuidedAddModal({
     if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(form.prefix)) {
       return t("guidedAdd.validation.prefix");
     }
-    if (form.tlsMode === "2" && (!form.certPath || !form.keyPath)) {
+    if (
+      form.connectionMode === "direct" &&
+      form.tlsMode === "2" &&
+      (!form.certPath || !form.keyPath)
+    ) {
       return t("guidedAdd.validation.certificate");
+    }
+    if (form.certificateProvider === "certbot") {
+      if (
+        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+          form.certificateDomain.trim(),
+        ) ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.acmeEmail.trim())
+      ) {
+        return zh
+          ? "请填写有效的小写证书域名和 ACME 联系邮箱。"
+          : "Enter a valid lowercase certificate domain and ACME contact email.";
+      }
     }
 
     try {
@@ -178,6 +207,15 @@ export default function GuidedAddModal({
         dashUrl.password
       ) {
         return t("guidedAdd.validation.dashUrl");
+      }
+      if (
+        form.connectionMode === "agent" &&
+        dashUrl.protocol === "http:" &&
+        !["127.0.0.1", "localhost", "[::1]"].includes(dashUrl.hostname)
+      ) {
+        return zh
+          ? "Agent 连接公网 Dash 需要 HTTPS；本地测试可使用 SSH 回环转发。"
+          : "Agent connections require HTTPS; use a loopback SSH tunnel for local testing.";
       }
     } catch {
       return t("guidedAdd.validation.dashUrl");
@@ -203,20 +241,34 @@ export default function GuidedAddModal({
       installScriptUrl,
       selectedGithubProxy,
     );
-    const options: string[] = [];
+    const options: string[] = [
+      `--dash-version ${shellQuote(`v${getVersion()}`)}`,
+    ];
 
-    if (form.listenHost.trim()) {
+    if (form.connectionMode === "agent") {
       options.push(
-        `--openctrl-listen ${shellQuote(form.listenHost.trim())}`,
+        "--connection-mode 'agent'",
+        "--openctrl-listen '127.0.0.1'",
       );
+    } else if (form.listenHost.trim()) {
+      options.push(`--openctrl-listen ${shellQuote(form.listenHost.trim())}`);
     }
     options.push(
       `--openctrl-port ${shellQuote(form.port)}`,
       `--openctrl-prefix ${shellQuote(form.prefix)}`,
-      `--openctrl-tls ${shellQuote(form.tlsMode)}`,
+      `--openctrl-tls ${shellQuote(form.connectionMode === "agent" ? "0" : form.tlsMode)}`,
     );
+    options.push(
+      `--certificate-provider ${shellQuote(form.certificateProvider)}`,
+    );
+    if (form.certificateProvider === "certbot") {
+      options.push(
+        `--certificate-domain ${shellQuote(form.certificateDomain.trim())}`,
+        `--acme-email ${shellQuote(form.acmeEmail.trim())}`,
+      );
+    }
 
-    if (form.tlsMode === "2") {
+    if (form.connectionMode === "direct" && form.tlsMode === "2") {
       options.push(`--openctrl-cert ${shellQuote(form.certPath.trim())}`);
       options.push(`--openctrl-key ${shellQuote(form.keyPath.trim())}`);
     }
@@ -246,6 +298,7 @@ export default function GuidedAddModal({
     const validationError = validateForm();
 
     if (validationError) {
+      setFormError(validationError);
       addToast({
         color: "warning",
         description: validationError,
@@ -255,15 +308,21 @@ export default function GuidedAddModal({
     }
 
     setIsGenerating(true);
+    setFormError("");
     try {
-      const response = await fetch(
-        buildApiUrl("/api/endpoints/registration-token"),
-        {
-          body: JSON.stringify({ name: form.name.trim() }),
-          headers: { "Content-Type": "application/json" },
-          method: "POST",
-        },
-      );
+      const response = await apiFetch("/api/endpoints/registration-token", {
+        body: JSON.stringify({
+          name: form.name.trim(),
+          connectionMode: form.connectionMode,
+          certificate: {
+            provider: form.certificateProvider,
+            domain: form.certificateDomain.trim(),
+            email: form.acmeEmail.trim(),
+          },
+        }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
       const data = (await response
         .json()
         .catch(() => ({}))) as RegistrationTokenResponse;
@@ -278,6 +337,11 @@ export default function GuidedAddModal({
       setExpiresAt(data.expiresAt);
       onCopyCommand(command);
     } catch (error) {
+      setFormError(
+        error instanceof Error
+          ? error.message
+          : t("guidedAdd.generateFailedDesc"),
+      );
       addToast({
         color: "danger",
         description:
@@ -319,6 +383,94 @@ export default function GuidedAddModal({
               {t("guidedAdd.title")}
             </ModalHeader>
             <ModalBody className="gap-4 pb-2">
+              <section className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Select
+                    label={zh ? "连接方式" : "Connection mode"}
+                    selectedKeys={[form.connectionMode]}
+                    disallowEmptySelection
+                    onChange={(e) => {
+                      const mode = e.target.value as "direct" | "agent";
+                      setForm((current) => ({
+                        ...current,
+                        connectionMode: mode,
+                        certificateProvider:
+                          mode === "direct" &&
+                          current.certificateProvider === "certbot"
+                            ? "certd"
+                            : current.certificateProvider,
+                      }));
+                      invalidateCommand();
+                    }}
+                  >
+                    <SelectItem key="direct">
+                      {zh ? "被动" : "Passive"}
+                    </SelectItem>
+                    <SelectItem key="agent">
+                      {zh ? "主动" : "Active"}
+                    </SelectItem>
+                  </Select>
+                  <Select
+                    label={zh ? "证书来源" : "Certificate source"}
+                    selectedKeys={[form.certificateProvider]}
+                    disallowEmptySelection
+                    onChange={(e) =>
+                      updateField(
+                        "certificateProvider",
+                        e.target
+                          .value as GuidedInstallForm["certificateProvider"],
+                      )
+                    }
+                    items={[
+                      {
+                        key: "certd",
+                        label: "Certd",
+                      },
+                      {
+                        key: "manual",
+                        label: zh ? "手动" : "Manual",
+                      },
+                      ...(form.connectionMode === "agent"
+                        ? [
+                            {
+                              key: "certbot",
+                              label: "Certbot",
+                            },
+                          ]
+                        : []),
+                    ]}
+                  >
+                    {(item) => (
+                      <SelectItem key={item.key}>{item.label}</SelectItem>
+                    )}
+                  </Select>
+                </div>
+                {form.certificateProvider === "certbot" && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Input
+                      isRequired
+                      label={zh ? "证书域名" : "Certificate domain"}
+                      value={form.certificateDomain}
+                      placeholder="portal.example.com"
+                      onValueChange={(value) =>
+                        updateField("certificateDomain", value)
+                      }
+                    />
+                    <Input
+                      isRequired
+                      type="email"
+                      label={zh ? "ACME 联系邮箱" : "ACME contact email"}
+                      value={form.acmeEmail}
+                      onValueChange={(value) => updateField("acmeEmail", value)}
+                    />
+                    <p className="text-xs text-default-500 sm:col-span-2">
+                      {zh
+                        ? "安装脚本会自动安装 Certbot，并在节点申请证书、部署私钥和配置续期。域名需解析到节点且公网可访问 80 端口。运行脚本即同意 Let's Encrypt 服务条款。"
+                        : "The script installs Certbot, obtains and deploys the certificate, and enables renewal. Point the domain to this node and allow inbound port 80. Running the script accepts the Let's Encrypt terms."}
+                    </p>
+                  </div>
+                )}
+              </section>
               <section>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <Input
@@ -345,9 +497,16 @@ export default function GuidedAddModal({
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <Input
                     label={t("guidedAdd.listenHost")}
+                    isDisabled={form.connectionMode === "agent"}
                     labelPlacement="outside"
-                    placeholder="0.0.0.0"
-                    value={form.listenHost}
+                    placeholder={
+                      form.connectionMode === "agent" ? "127.0.0.1" : "0.0.0.0"
+                    }
+                    value={
+                      form.connectionMode === "agent"
+                        ? "127.0.0.1"
+                        : form.listenHost
+                    }
                     onValueChange={(value) => updateField("listenHost", value)}
                   />
                   <Input
@@ -372,27 +531,35 @@ export default function GuidedAddModal({
                   />
                 </div>
 
-                <div className="mt-4">
-                  <p className="mb-2 text-small font-medium text-foreground">
-                    {t("guidedAdd.tlsMode")}
+                {form.connectionMode === "direct" ? (
+                  <div className="mt-4">
+                    <p className="mb-2 text-small font-medium text-foreground">
+                      {t("guidedAdd.tlsMode")}
+                    </p>
+                    <Tabs
+                      fullWidth
+                      aria-label={t("guidedAdd.tlsMode")}
+                      selectedKey={form.tlsMode}
+                      size="sm"
+                      variant="bordered"
+                      onSelectionChange={(key) =>
+                        updateField("tlsMode", String(key) as TLSMode)
+                      }
+                    >
+                      <Tab key="0" title={t("guidedAdd.tlsHttp")} />
+                      <Tab key="1" title={t("guidedAdd.tlsSelfSigned")} />
+                      <Tab key="2" title={t("guidedAdd.tlsPem")} />
+                    </Tabs>
+                  </div>
+                ) : (
+                  <p className="mt-4 text-xs text-default-500">
+                    {zh
+                      ? "OpenCtrl 仅监听本机 HTTP；管理 API、日志和实时指标经 Agent 的安全连接传输。"
+                      : "OpenCtrl listens on loopback HTTP; its API, logs and live metrics travel through the secure Agent connection."}
                   </p>
-                  <Tabs
-                    fullWidth
-                    aria-label={t("guidedAdd.tlsMode")}
-                    selectedKey={form.tlsMode}
-                    size="sm"
-                    variant="bordered"
-                    onSelectionChange={(key) =>
-                      updateField("tlsMode", String(key) as TLSMode)
-                    }
-                  >
-                    <Tab key="0" title={t("guidedAdd.tlsHttp")} />
-                    <Tab key="1" title={t("guidedAdd.tlsSelfSigned")} />
-                    <Tab key="2" title={t("guidedAdd.tlsPem")} />
-                  </Tabs>
-                </div>
+                )}
 
-                {form.tlsMode === "2" && (
+                {form.connectionMode === "direct" && form.tlsMode === "2" && (
                   <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <Input
                       isRequired
@@ -489,6 +656,14 @@ export default function GuidedAddModal({
               </section>
             </ModalBody>
             <ModalFooter>
+              {formError && (
+                <p
+                  role="alert"
+                  className="mr-auto self-center text-sm text-danger"
+                >
+                  {formError}
+                </p>
+              )}
               <Button variant="light" onPress={onClose}>
                 {t("guidedAdd.cancel")}
               </Button>

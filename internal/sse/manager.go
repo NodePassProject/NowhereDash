@@ -1,6 +1,7 @@
 package sse
 
 import (
+	"NowhereDash/internal/agent"
 	log "NowhereDash/internal/log"
 	"NowhereDash/internal/nowhere"
 	"context"
@@ -8,7 +9,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -304,11 +304,7 @@ func (m *Manager) ConnectEndpoint(endpointID int64, url, apiPath, apiKey string)
 			Client: &http.Client{
 				Transport: &http.Transport{
 					TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-					DialContext: (&net.Dialer{
-						Timeout:   30 * time.Second,
-						KeepAlive: 30 * time.Second,
-						DualStack: true, // 兼容 IPv4/IPv6
-					}).DialContext,
+					DialContext:     agent.DefaultHub.DialContext,
 				},
 			},
 		}
@@ -362,9 +358,9 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 	client := sse.NewClient(sseURL)
 	client.Headers["X-API-Key"] = conn.APIKey
 	// 自签名 SSL，Nowhere 端点使用直连，避免局域网地址被系统代理劫持。
-	client.Connection.Transport = &http.Transport{
+	client.Connection.Transport = agent.Transport(&http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
+	})
 
 	// 使用默认 ReconnectStrategy（指数退避），不限重试次数
 	events := make(chan *sse.Event)

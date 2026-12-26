@@ -1,6 +1,7 @@
 package api
 
 import (
+	"NowhereDash/internal/agent"
 	log "NowhereDash/internal/log"
 	"NowhereDash/internal/nowhere"
 	"NowhereDash/internal/sse"
@@ -119,9 +120,9 @@ func (h *SSEHandler) HandleTestSSEEndpoint(c *gin.Context) {
 	defer cancel()
 
 	client := &http.Client{
-		Transport: &http.Transport{
+		Transport: agent.Transport(&http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
+		}),
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sseURL, nil)
@@ -384,9 +385,9 @@ func (h *SSEHandler) HandleTestEndpointCompatibility(c *gin.Context) {
 	sseStatus := "unknown"
 	sseError := ""
 	client := &http.Client{
-		Transport: &http.Transport{
+		Transport: agent.Transport(&http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
+		}),
 	}
 
 	sseURL := nowhere.BuildAPIBaseURL(req.URL, req.APIPath) + "/events"
@@ -479,9 +480,9 @@ func (h *SSEHandler) HandleNowhereSSEProxy(c *gin.Context) {
 
 	// 创建HTTP客户端
 	client := &http.Client{
-		Transport: &http.Transport{
+		Transport: agent.Transport(&http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
+		}),
 	}
 
 	// 创建请求

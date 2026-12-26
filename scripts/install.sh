@@ -23,10 +23,10 @@ INSTALLER_URL="${NOWHEREDASH_INSTALLER_URL:-https://raw.githubusercontent.com/No
 DASH_INSTALL_DIR="${NOWHEREDASH_INSTALL_DIR:-/opt/nowheredash}"
 DASH_BINARY="$DASH_INSTALL_DIR/bin/nowheredash"
 DASH_CONFIG="$DASH_INSTALL_DIR/config.env"
-DASH_SERVICE="nowheredash"
+DASH_SERVICE="${NOWHEREDASH_SERVICE:-nowheredash}"
 DASH_UNIT="/etc/systemd/system/$DASH_SERVICE.service"
 DASH_USER="nowhere"
-DASH_CTL="/usr/local/bin/nowheredash-ctl"
+DASH_CTL="${NOWHEREDASH_CTL:-/usr/local/bin/nowheredash-ctl}"
 DASH_USER_MARKER="$DASH_INSTALL_DIR/.installer-created-user"
 
 NODE_INSTALL_DIR="${NOWHERE_NODE_INSTALL_DIR:-/opt/openctrl}"
@@ -34,6 +34,8 @@ NODE_BIN_DIR="$NODE_INSTALL_DIR/bin"
 NODE_STATE_DIR="$NODE_BIN_DIR/gob"
 OPENCTRL_BINARY="$NODE_BIN_DIR/openctrl"
 NOWHERE_BINARY="$NODE_BIN_DIR/nowhere"
+NOWHERE_EXISTING_BINARY="${NOWHERE_EXISTING_BINARY:-}"
+NOWHERE_REUSE_MANAGED=0
 NODE_CONFIG_DIR="${OPENCTRL_CONFIG_DIR:-/etc/openctrl}"
 NODE_ENV_FILE="$NODE_CONFIG_DIR/openctrl.env"
 NODE_INSTALL_CONFIG="$NODE_CONFIG_DIR/install.conf"
@@ -41,10 +43,11 @@ NODE_API_KEY_FILE="$NODE_CONFIG_DIR/api-key"
 NODE_ENDPOINT_FILE="$NODE_CONFIG_DIR/endpoint.env"
 NODE_CERT_DIR="$NODE_CONFIG_DIR/certs"
 NOWHERE_CERT_DIR="${NOWHERE_CERT_DIR:-/etc/nowhere/certs}"
-NODE_SERVICE="openctrl"
+NODE_SERVICE="${NOWHERE_NODE_SERVICE:-openctrl}"
 NODE_UNIT="/etc/systemd/system/$NODE_SERVICE.service"
 NODE_USER="openctrl"
-NODE_CTL="/usr/local/bin/nowhere-ctl"
+NODE_CTL="${NOWHERE_NODE_CTL:-/usr/local/bin/nowhere-ctl}"
+BIN_LINK_DIR="${NOWHERE_BIN_LINK_DIR:-/usr/local/bin}"
 NODE_USER_MARKER="$NODE_INSTALL_DIR/.installer-created-user"
 
 ACTION="menu"
@@ -57,6 +60,19 @@ GITHUB_PROXY_SET=0
 REGISTER_URL=""
 REGISTER_TOKEN=""
 NODE_REGISTERED=0
+CONNECTION_MODE="direct"
+MANAGEMENT_MODE="fleet"
+MANAGEMENT_MODE_SET=0
+CERTIFICATE_PROVIDER="manual"
+ACME_EMAIL=""
+CERTIFICATE_DOMAIN=""
+AGENT_CONFIG_DIR="${NOWHERE_AGENT_CONFIG_DIR:-/etc/nowhere-agent}"
+AGENT_INSTALL_DIR="${NOWHERE_AGENT_INSTALL_DIR:-/opt/nowhere-agent}"
+AGENT_STATE_DIR="${NOWHERE_AGENT_STATE_DIR:-/var/lib/nowhere-agent}"
+AGENT_SERVICE="${NOWHERE_AGENT_SERVICE:-nowhere-agent}"
+AGENT_CERT_ROOT="${NOWHERE_AGENT_CERT_ROOT:-/etc/nowhere/agent-tls}"
+AGENT_BINARY="$AGENT_INSTALL_DIR/nowheredash-agent"
+AGENT_UNIT="/etc/systemd/system/$AGENT_SERVICE.service"
 WORK_DIR=""
 OS_ID=""
 PLATFORM=""
@@ -69,6 +85,9 @@ NODE_STDOUT_LOG=""
 NODE_STDERR_LOG=""
 
 DASH_PORT="4000"
+DASH_LISTEN_HOST="${NOWHEREDASH_LISTEN_HOST:-}"
+DASH_LISTEN_SET=0
+LOCAL_PUBLIC_HOST="${NOWHEREDASH_LOCAL_PUBLIC_HOST:-}"
 DASH_CHANNEL="stable"
 DASH_REQUESTED_VERSION=""
 DASH_ENABLE_HTTPS="false"
@@ -180,7 +199,10 @@ Nowhere / NowhereDash 统一安装脚本
   --github-proxy URL           GitHub 下载代理前缀，例如 https://ghfast.top
 
 NowhereDash 选项:
+  --management-mode MODE      fleet=集中管理（默认），local=本机面板与本地节点
   --port, --dash-port PORT     Dash 监听端口，默认 4000
+  --dash-listen HOST           Dash 监听地址（默认全部接口）
+  --local-public-host HOST     本机实例导出给客户端使用的域名或 IP
   --beta                       安装最新预发布版本
   --stable                     安装最新正式版本
   --version VERSION            指定 Dash Release
@@ -199,8 +221,13 @@ Nowhere 节点选项（自动安装 OpenCtrl）:
   --openctrl-key PATH          OpenCtrl TLS 私钥路径
   --openctrl-version VERSION   指定 OpenCtrl Release
   --nowhere-version VERSION    指定 Nowhere Release
+  --nowhere-binary PATH        复用已有 Nowhere（二进制须支持 3.x）
   --register-url URL           NowhereDash 自动注册接口
   --register-token TOKEN       NowhereDash 签发的一次性注册令牌
+  --connection-mode MODE       direct=Dash 主动连接，agent=Agent 主动连接（Linux）
+  --certificate-provider NAME  manual、certd 或 certbot（certbot 需要 Agent）
+  --certificate-domain DOMAIN  Certbot 的业务 TLS 域名（HTTP-01 需解析到本机）
+  --acme-email EMAIL           Certbot 的 ACME 联系邮箱
 
 示例:
   $0 install nowhere
@@ -385,6 +412,11 @@ parse_args() {
                 NOWHERE_VERSION_SET=1
                 shift 2
                 ;;
+            --nowhere-binary)
+                require_value "$1" "$#"
+                NOWHERE_EXISTING_BINARY="$2"
+                shift 2
+                ;;
             --register-url)
                 require_value "$1" "$#"
                 REGISTER_URL="$2"
@@ -395,6 +427,20 @@ parse_args() {
                 REGISTER_TOKEN="$2"
                 shift 2
                 ;;
+            --connection-mode)
+                require_value "$1" "$#"; CONNECTION_MODE="$2"; shift 2 ;;
+            --management-mode)
+                require_value "$1" "$#"; MANAGEMENT_MODE="$2"; MANAGEMENT_MODE_SET=1; shift 2 ;;
+            --dash-listen)
+                require_value "$1" "$#"; DASH_LISTEN_HOST="$2"; DASH_LISTEN_SET=1; shift 2 ;;
+            --local-public-host)
+                require_value "$1" "$#"; LOCAL_PUBLIC_HOST="$2"; shift 2 ;;
+            --certificate-provider)
+                require_value "$1" "$#"; CERTIFICATE_PROVIDER="$2"; shift 2 ;;
+            --certificate-domain)
+                require_value "$1" "$#"; CERTIFICATE_DOMAIN="$2"; shift 2 ;;
+            --acme-email)
+                require_value "$1" "$#"; ACME_EMAIL="$2"; shift 2 ;;
             --help|-h)
                 ACTION="help"
                 shift
@@ -423,6 +469,36 @@ parse_args() {
             die "自动注册参数仅适用于 Nowhere 节点安装。"
         [[ "$ACTION" == "install" ]] ||
             die "自动注册参数仅适用于首次安装。"
+    fi
+    [[ "$CONNECTION_MODE" == "direct" || "$CONNECTION_MODE" == "agent" ]] || die "无效连接模式。"
+    [[ "$MANAGEMENT_MODE" == "fleet" || "$MANAGEMENT_MODE" == "local" ]] || die "无效面板管理模式。"
+    if [[ "$MANAGEMENT_MODE" == "local" ]]; then
+        [[ "$CONNECTION_MODE" == "direct" && -z "$REGISTER_URL" ]] || die "本机模式不注册远程端点，也不使用反向 Agent 管理通道。"
+        [[ "$TARGET" != "nowhere" ]] || die "本机模式需安装 Dash；请使用 install all --management-mode local。"
+        if [[ "$ACTION" == "install" ]]; then
+            TARGET="all"
+            NODE_LISTEN_HOST="127.0.0.1"; NODE_LISTEN_SET=1
+            NODE_PUBLIC_HOST="127.0.0.1"; NODE_PUBLIC_SET=1
+            NODE_TLS="0"; NODE_TLS_SET=1
+        fi
+    fi
+    [[ "$CERTIFICATE_PROVIDER" == "manual" || "$CERTIFICATE_PROVIDER" == "certd" || "$CERTIFICATE_PROVIDER" == "certbot" ]] || die "无效证书来源。"
+    if [[ "$CONNECTION_MODE" == "agent" ]]; then
+        [[ "$ACTION" == "install" && -n "$REGISTER_URL" ]] || die "Agent 安装需要自动注册参数。"
+        case "$REGISTER_URL" in
+            https://*|http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*) ;;
+            *) die "Agent 的 Dash 地址需要 HTTPS；HTTP 仅用于本地 SSH 回环转发。" ;;
+        esac
+        [[ "$NODE_LISTEN_SET" -eq 0 || "$NODE_LISTEN_HOST" == "127.0.0.1" ]] || die "Agent 模式的 OpenCtrl 必须只监听 127.0.0.1。"
+        [[ "$NODE_TLS_SET" -eq 0 || "$NODE_TLS" == "0" ]] || die "Agent 模式本地 OpenCtrl 使用 HTTP；Portal 业务 TLS 单独配置。"
+        NODE_LISTEN_HOST="127.0.0.1"; NODE_LISTEN_SET=1
+        NODE_PUBLIC_HOST="127.0.0.1"; NODE_PUBLIC_SET=1
+        NODE_TLS="0"; NODE_TLS_SET=1
+    fi
+    if [[ "$CERTIFICATE_PROVIDER" == "certbot" ]]; then
+        [[ "$CONNECTION_MODE" == "agent" ]] || die "Certbot 需要 Agent 模式。"
+        [[ "$CERTIFICATE_DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z0-9-]+$ ]] || die "请填写有效的小写证书域名。"
+        [[ "$ACME_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "请填写有效 ACME 联系邮箱。"
     fi
 }
 
@@ -472,6 +548,7 @@ interactive_menu() {
  3) 同时安装节点和 Dash
  4) 查看服务状态
  5) 卸载组件
+ 6) 安装本机管理面板（自动接入本机实例）
  0) 退出
 EOF
     choice=$(read_answer "请选择: ") || exit 0
@@ -479,6 +556,10 @@ EOF
         1) ACTION="install"; TARGET="nowhere" ;;
         2) ACTION="install"; TARGET="dash" ;;
         3) ACTION="install"; TARGET="all" ;;
+        6) ACTION="install"; TARGET="all"; MANAGEMENT_MODE="local"; MANAGEMENT_MODE_SET=1
+           NODE_LISTEN_HOST="127.0.0.1"; NODE_LISTEN_SET=1
+           NODE_PUBLIC_HOST="127.0.0.1"; NODE_PUBLIC_SET=1
+           NODE_TLS="0"; NODE_TLS_SET=1 ;;
         4) ACTION="status"; TARGET="all" ;;
         5)
             ACTION="uninstall"
@@ -620,6 +701,12 @@ detect_public_host() {
     else
         printf '127.0.0.1'
     fi
+}
+
+reported_node_host() {
+    local host="${NODE_PUBLIC_HOST:-}"
+    case "$host" in ""|localhost|127.*|::1|'[::1]'|0.0.0.0|::|'[::]') host=$(detect_public_host) ;; esac
+    case "$host" in ""|localhost|127.*|::1|'[::1]'|0.0.0.0|::|'[::]') printf '' ;; *) if validate_host "$host"; then printf '%s' "$host"; fi ;; esac
 }
 
 require_root() {
@@ -874,8 +961,7 @@ verify_sha256() {
     local expected="$2"
     local actual
     actual=$(sha256_file "$file") || {
-        log_warning "系统没有 SHA-256 工具，跳过完整性校验。"
-        return 0
+        die "系统没有 SHA-256 工具，无法校验下载产物。"
     }
     [[ "$actual" == "$expected" ]] || die "SHA-256 校验失败: $(basename "$file")"
     log_success "SHA-256 校验通过: $(basename "$file")"
@@ -927,9 +1013,11 @@ download_release_binary() {
             if [[ -n "$expected" ]]; then
                 verify_sha256 "$archive" "$expected"
             else
+                [[ "$label" != "agent" ]] || die "$asset 缺少 SHA-256 校验值。"
                 log_warning "$asset 未出现在 Release checksum 文件中。"
             fi
         else
+            [[ "$label" != "agent" ]] || die "Agent Release 缺少 SHA-256 校验文件。"
             log_warning "$repo $RELEASE_VERSION 没有提供可用的 SHA-256 digest。"
         fi
     fi
@@ -1105,8 +1193,17 @@ remove_firewall_port() {
 }
 
 load_dash_config() {
+    if [[ "$MANAGEMENT_MODE_SET" -eq 0 ]]; then
+        local saved_management
+        saved_management=$(config_get "$DASH_CONFIG" MANAGEMENT_MODE)
+        [[ -z "$saved_management" ]] || MANAGEMENT_MODE="$saved_management"
+    fi
     local value https_value=""
     [[ -f "$DASH_CONFIG" ]] || return 0
+    if [[ "$DASH_LISTEN_SET" -eq 0 ]]; then
+        value=$(config_get "$DASH_CONFIG" LISTEN_HOST)
+        [[ -z "$value" ]] || DASH_LISTEN_HOST="$value"
+    fi
     if [[ "$DASH_PORT_SET" -eq 0 ]]; then
         value=$(config_get "$DASH_CONFIG" PORT)
         [[ -n "$value" ]] && DASH_PORT="$value"
@@ -1164,6 +1261,7 @@ configure_dash_interactive() {
 }
 
 validate_dash_config() {
+    [[ -z "$DASH_LISTEN_HOST" ]] || validate_host "$DASH_LISTEN_HOST" || die "无效 Dash 监听地址。"
     validate_port "$DASH_PORT" || die "无效 Dash 端口: $DASH_PORT"
     [[ "$DASH_CHANNEL" == "stable" || "$DASH_CHANNEL" == "beta" ]] || die "无效 Dash channel。"
     validate_github_proxy "$GITHUB_PROXY" || die "无效 GitHub 代理地址: $GITHUB_PROXY"
@@ -1225,12 +1323,26 @@ write_dash_config() {
 VERSION=$version
 VERSION_TYPE=$DASH_CHANNEL
 PORT=$DASH_PORT
+LISTEN_HOST=$DASH_LISTEN_HOST
 DB_PATH=$DASH_INSTALL_DIR/db/database.db
 ENABLE_HTTPS=$DASH_ENABLE_HTTPS
 TLS_CERT=$([[ "$DASH_ENABLE_HTTPS" == "true" ]] && printf '%s' "$DASH_CERT_PATH")
 TLS_KEY=$([[ "$DASH_ENABLE_HTTPS" == "true" ]] && printf '%s' "$DASH_KEY_PATH")
 GITHUB_PROXY=$GITHUB_PROXY
+MANAGEMENT_MODE=$MANAGEMENT_MODE
 EOF
+    if [[ "$MANAGEMENT_MODE" == "local" ]]; then
+        load_node_config
+        [[ -r "$NODE_API_KEY_FILE" ]] || die "本机 OpenCtrl 的 API Key 不存在，请先安装本地节点。"
+        printf 'DB_DRIVER=sqlite\nLOCAL_OPENCTRL_URL=http://127.0.0.1:%s\nLOCAL_OPENCTRL_API_PATH=/%s/v2\nLOCAL_OPENCTRL_API_KEY=%s\n' \
+            "$NODE_PORT" "$NODE_PREFIX" "$(cat "$NODE_API_KEY_FILE")" >>"$temp"
+        if [[ -z "$LOCAL_PUBLIC_HOST" ]]; then
+            LOCAL_PUBLIC_HOST=$(config_get "$DASH_CONFIG" LOCAL_PUBLIC_HOST)
+            [[ -n "$LOCAL_PUBLIC_HOST" ]] || LOCAL_PUBLIC_HOST=$(detect_public_host)
+        fi
+        validate_host "$LOCAL_PUBLIC_HOST" || die "无效本机实例公网地址。"
+        printf 'LOCAL_PUBLIC_HOST=%s\n' "$LOCAL_PUBLIC_HOST" >>"$temp"
+    fi
     install -m 0640 -o root -g "$DASH_USER" "$temp" "$DASH_CONFIG"
 }
 
@@ -1269,6 +1381,24 @@ EOF
     chmod 0644 "$DASH_UNIT"
 }
 
+ctl_install_environment() {
+    # Preserve deployment ownership when ctl is run without the original env.
+    # Values are shell-quoted data, not interpreted configuration fragments.
+    printf 'export NOWHEREDASH_INSTALL_DIR=%q\n' "$DASH_INSTALL_DIR"
+    printf 'export NOWHEREDASH_SERVICE=%q\n' "$DASH_SERVICE"
+    printf 'export NOWHEREDASH_CTL=%q\n' "$DASH_CTL"
+    printf 'export NOWHERE_NODE_INSTALL_DIR=%q\n' "$NODE_INSTALL_DIR"
+    printf 'export OPENCTRL_CONFIG_DIR=%q\n' "$NODE_CONFIG_DIR"
+    printf 'export NOWHERE_NODE_SERVICE=%q\n' "$NODE_SERVICE"
+    printf 'export NOWHERE_NODE_CTL=%q\n' "$NODE_CTL"
+    printf 'export NOWHERE_BIN_LINK_DIR=%q\n' "$BIN_LINK_DIR"
+    printf 'export NOWHERE_CERT_DIR=%q\n' "$NOWHERE_CERT_DIR"
+    printf 'export NOWHERE_AGENT_CONFIG_DIR=%q\n' "$AGENT_CONFIG_DIR"
+    printf 'export NOWHERE_AGENT_INSTALL_DIR=%q\n' "$AGENT_INSTALL_DIR"
+    printf 'export NOWHERE_AGENT_STATE_DIR=%q\n' "$AGENT_STATE_DIR"
+    printf 'export NOWHERE_AGENT_SERVICE=%q\n' "$AGENT_SERVICE"
+}
+
 write_dash_ctl() {
     local proxy_quoted
     printf -v proxy_quoted '%q' "$GITHUB_PROXY"
@@ -1281,6 +1411,7 @@ INSTALL_DIR="$DASH_INSTALL_DIR"
 CONFIG="$DASH_CONFIG"
 INSTALLER_URL="$INSTALLER_URL"
 GITHUB_PROXY=$proxy_quoted
+$(ctl_install_environment)
 
 need_root() {
     [[ "\$(id -u)" -eq 0 ]] || { echo "请使用 sudo 运行。" >&2; exit 1; }
@@ -1299,7 +1430,7 @@ run_installer() {
     need_root
     local temp
     temp=\$(mktemp /tmp/nowheredash-installer.XXXXXX)
-    trap 'rm -f "\$temp"' EXIT
+    trap "rm -f -- '\$temp'" EXIT
     curl -fsSL -o "\$temp" "\$(github_url "\$INSTALLER_URL")"
     NOWHEREDASH_GITHUB_PROXY="\$GITHUB_PROXY" bash "\$temp" "\$@"
 }
@@ -1402,9 +1533,15 @@ install_dash() {
     fi
     validate_dash_config
 
-    download_release_binary dash "$DASH_REPO" "$DASH_REQUESTED_VERSION" "$DASH_CHANNEL" \
-        "^nowheredash_.*linux_$DASH_ARCH\\.tar\\.gz$" nowheredash "$staged"
-    resolved="$RELEASE_VERSION"
+    if [[ -n "${NOWHEREDASH_BINARY_SOURCE:-}" ]]; then
+        [[ -f "$NOWHEREDASH_BINARY_SOURCE" ]] || die "Dash 本地构建文件不存在。"
+        cp "$NOWHEREDASH_BINARY_SOURCE" "$staged"
+        resolved="local-test"
+    else
+        download_release_binary dash "$DASH_REPO" "$DASH_REQUESTED_VERSION" "$DASH_CHANNEL" \
+            "^nowheredash_.*linux_$DASH_ARCH\\.tar\\.gz$" nowheredash "$staged"
+        resolved="$RELEASE_VERSION"
+    fi
 
     setup_dash_directories
     install_dash_certificates
@@ -1417,7 +1554,8 @@ install_dash() {
         systemctl stop "$DASH_SERVICE"
     fi
     install_binary_atomic "$staged" "$DASH_BINARY" root root
-    ln -sfn "$DASH_BINARY" /usr/local/bin/nowheredash
+    mkdir -p "$BIN_LINK_DIR"
+    ln -sfn "$DASH_BINARY" "$BIN_LINK_DIR/nowheredash"
 
     systemctl daemon-reload
     systemctl enable "$DASH_SERVICE" >/dev/null
@@ -1475,6 +1613,12 @@ load_node_config() {
 
 configure_node_interactive() {
     local detected
+    if [[ "$MANAGEMENT_MODE" == "local" ]]; then
+        log_info "本机模式自动接入 OpenCtrl，管理接口仅监听回环地址。"
+        NODE_PORT=$(prompt_value "本机控制服务端口" "$NODE_PORT")
+        confirm "安装本机 OpenCtrl 与 Nowhere 吗？" || exit 0
+        return
+    fi
     detected=$(detect_public_host)
     [[ -n "$NODE_PUBLIC_HOST" ]] || NODE_PUBLIC_HOST="$detected"
     NODE_PUBLIC_HOST=$(prompt_value "Dash 连接此节点时使用的域名或 IP" "$NODE_PUBLIC_HOST")
@@ -1494,10 +1638,6 @@ configure_node_interactive() {
 }
 
 validate_node_config() {
-    if [[ -z "$RUST_ARCH" && "$PLATFORM" == "Darwin" ]]; then
-        die "Nowhere Release 当前仅提供 Apple Silicon (arm64) 的 macOS 产物。"
-    fi
-    [[ -n "$RUST_ARCH" ]] || die "Nowhere 官方 Release 仅支持 x86_64 和 aarch64。"
     validate_host "$NODE_LISTEN_HOST" || die "无效 OpenCtrl 监听地址: $NODE_LISTEN_HOST"
     if [[ -z "$NODE_PUBLIC_HOST" ]]; then
         NODE_PUBLIC_HOST=$(detect_public_host)
@@ -1702,6 +1842,7 @@ STDOUT_LOG="$NODE_STDOUT_LOG"
 STDERR_LOG="$NODE_STDERR_LOG"
 INSTALLER_URL="$INSTALLER_URL"
 GITHUB_PROXY=$proxy_quoted
+$(ctl_install_environment)
 
 need_root() {
     [[ "\$(id -u)" -eq 0 ]] || { echo "请使用 sudo 运行。" >&2; exit 1; }
@@ -1720,7 +1861,7 @@ run_installer() {
     need_root
     local temp
     temp=\$(mktemp /tmp/nowheredash-installer.XXXXXX)
-    trap 'rm -f "\$temp"' EXIT
+    trap "rm -f -- '\$temp'" EXIT
     curl -fsSL -o "\$temp" "\$(github_url "\$INSTALLER_URL")"
     NOWHEREDASH_GITHUB_PROXY="\$GITHUB_PROXY" bash "\$temp" "\$@"
 }
@@ -1801,6 +1942,7 @@ NOWHERE="$NOWHERE_BINARY"
 ENDPOINT_FILE="$NODE_ENDPOINT_FILE"
 INSTALLER_URL="$INSTALLER_URL"
 GITHUB_PROXY=$proxy_quoted
+$(ctl_install_environment)
 
 need_root() {
     [[ "\$(id -u)" -eq 0 ]] || { echo "请使用 sudo 运行。" >&2; exit 1; }
@@ -1819,7 +1961,7 @@ run_installer() {
     need_root
     local temp
     temp=\$(mktemp /tmp/nowhere-installer.XXXXXX)
-    trap 'rm -f "\$temp"' EXIT
+    trap "rm -f -- '\$temp'" EXIT
     curl -fsSL -o "\$temp" "\$(github_url "\$INSTALLER_URL")"
     NOWHEREDASH_GITHUB_PROXY="\$GITHUB_PROXY" bash "\$temp" "\$@"
 }
@@ -1990,9 +2132,122 @@ EOF
     install -m 0600 -o root -g "$ADMIN_GROUP" "$key_temp" "$NODE_API_KEY_FILE"
 }
 
+install_certbot_dependency() {
+    [[ "$CERTIFICATE_PROVIDER" == "certbot" ]] || return 0
+    [[ "$PLATFORM" == "Linux" ]] || die "Certbot Agent 安装目前仅支持 Linux。"
+    if ! command -v certbot >/dev/null 2>&1; then
+        log_info "安装 Certbot（由节点安装脚本管理依赖）。"
+        if command -v apt-get >/dev/null 2>&1; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y certbot
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y certbot
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y certbot
+        else
+            die "当前发行版不支持自动安装 Certbot；未开始修改节点服务。"
+        fi
+    fi
+    command -v certbot >/dev/null 2>&1 || die "Certbot 安装失败。"
+}
+
+stage_node_agent() {
+    [[ "$CONNECTION_MODE" == "agent" ]] || return 0
+    [[ "$PLATFORM" == "Linux" ]] || die "Agent 安装目前仅支持 Linux systemd。"
+    [[ ! -f "$AGENT_CONFIG_DIR/config.json" ]] || die "此服务器已安装 Agent；更新节点请使用 nowhere-ctl update。"
+    if [[ -n "${NOWHERE_AGENT_BINARY_SOURCE:-}" ]]; then
+        # For local builds/test deployments; release installs use checked assets.
+        [[ -f "$NOWHERE_AGENT_BINARY_SOURCE" ]] || die "Agent 测试构建文件不存在。"
+        cp "$NOWHERE_AGENT_BINARY_SOURCE" "$WORK_DIR/nowheredash-agent"
+    else
+        download_release_binary agent "$DASH_REPO" "$DASH_REQUESTED_VERSION" "$DASH_CHANNEL" \
+            "^nowheredash-agent_linux_$DASH_ARCH\\.tar\\.gz$" nowheredash-agent "$WORK_DIR/nowheredash-agent"
+    fi
+    install_certbot_dependency
+}
+
+write_agent_service_unit() {
+    cat <<EOF
+[Unit]
+Description=Nowhere outbound node agent
+After=network-online.target $NODE_SERVICE.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+ExecStart=$AGENT_BINARY --config $AGENT_CONFIG_DIR/config.json --state $AGENT_STATE_DIR/tasks.json
+Restart=always
+RestartSec=5
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+install_node_agent() {
+    local response_file="$1" api_key="$2" dash_url config_temp certbot_path advertised_host
+    [[ "$CONNECTION_MODE" == "agent" ]] || return 0
+    [[ "$(jq -r '.connectionMode' "$response_file")" == "agent" ]] || die "Dash 未接受 Agent 注册。"
+    dash_url="${REGISTER_URL%/api/endpoints/register}"
+    certbot_path=$(command -v certbot || true)
+    [[ -n "$certbot_path" ]] || certbot_path="/usr/bin/certbot"
+    mkdir -p "$AGENT_CONFIG_DIR" "$AGENT_INSTALL_DIR" "$AGENT_STATE_DIR" /etc/nowhere
+    chmod 0700 "$AGENT_CONFIG_DIR" "$AGENT_STATE_DIR"
+    chmod 0755 "$AGENT_INSTALL_DIR"
+    # The runtime user must traverse the parent but cannot read private material
+    # outside its explicitly group-readable managed certificate directory.
+    chmod 0755 /etc/nowhere
+    advertised_host=$(reported_node_host)
+    config_temp="$WORK_DIR/agent-config.json"
+    jq --arg dash "$dash_url" --arg local "http://127.0.0.1:$NODE_PORT" \
+        --arg key "$api_key" --arg prefix "/$NODE_PREFIX/v2" \
+        --arg publicHost "$advertised_host" --arg group "$NODE_USER" --arg certbot "$certbot_path" \
+        --arg update "$AGENT_INSTALL_DIR/update-node" --arg service "$NODE_SERVICE" --arg certroot "$AGENT_CERT_ROOT" \
+        '{dashUrl:$dash,localUrl:$local,apiKey:$key,apiPath:$prefix,publicHost:$publicHost,runtimeGroup:$group,
+          certbotPath:$certbot,agentId:.agentId,token:.agentToken,certificate:.certificate,
+          updatePath:$update,nodeService:$service,certRoot:$certroot}' \
+        "$response_file" >"$config_temp"
+    jq -e '.agentId != "" and .token != ""' "$config_temp" >/dev/null || die "Dash 未返回 Agent 凭据。"
+    install -m 0600 -o root -g root "$config_temp" "$AGENT_CONFIG_DIR/config.json"
+    install -m 0700 -o root -g root "${BASH_SOURCE[0]}" "$AGENT_CONFIG_DIR/install.sh"
+    {
+        cat <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$#" -eq 2 && "$1" == "update" && "$2" == "--yes" ]] || exit 2
+EOF
+        printf 'export NOWHERE_NODE_INSTALL_DIR=%q\n' "$NODE_INSTALL_DIR"
+        printf 'export OPENCTRL_CONFIG_DIR=%q\n' "$NODE_CONFIG_DIR"
+        printf 'export NOWHERE_NODE_SERVICE=%q\n' "$NODE_SERVICE"
+        printf 'export NOWHERE_NODE_CTL=%q\n' "$NODE_CTL"
+        printf 'export NOWHERE_BIN_LINK_DIR=%q\n' "$BIN_LINK_DIR"
+        printf 'export NOWHERE_CERT_DIR=%q\n' "$NOWHERE_CERT_DIR"
+        printf 'export NOWHERE_AGENT_CONFIG_DIR=%q\n' "$AGENT_CONFIG_DIR"
+        printf 'exec /bin/bash %q update nowhere --yes\n' "$AGENT_CONFIG_DIR/install.sh"
+    } >"$AGENT_INSTALL_DIR/update-node"
+    chmod 0700 "$AGENT_INSTALL_DIR/update-node"
+    install_binary_atomic "$WORK_DIR/nowheredash-agent" "$AGENT_BINARY" root root
+    write_agent_service_unit >"$AGENT_UNIT"
+    chmod 0644 "$AGENT_UNIT"
+    if [[ "$CERTIFICATE_PROVIDER" == "certbot" ]]; then
+        open_firewall_port 80
+        log_info "通过 Certbot 申请并部署 Portal 业务证书；OpenCtrl 仍仅监听回环地址。"
+        if ! "$AGENT_BINARY" --config "$AGENT_CONFIG_DIR/config.json" --prepare-certificate; then
+            log_warning "首次签发未完成。Agent 仍会启动；请检查域名解析、80 端口及 Certbot 日志后在 Dash 重试。"
+        fi
+    fi
+    systemctl daemon-reload
+    systemctl enable "$AGENT_SERVICE.service"
+    systemctl restart "$AGENT_SERVICE.service"
+    log_success "Agent 已安装并开机保活；证书启动时检查，每 12 小时续期检查，失败后 5 分钟重试。"
+}
+
 register_node_endpoint() {
     local key="$1"
-    local scheme public_host api_url request_file response_file status error_message
+    local scheme public_host api_url request_file response_file status error_message advertised_host
     [[ "$ACTION" == "install" && -n "$REGISTER_URL" ]] || return 0
 
     scheme=$(node_scheme)
@@ -2000,11 +2255,13 @@ register_node_endpoint() {
     api_url="$scheme://$public_host:$NODE_PORT/$NODE_PREFIX/v2"
     request_file="$WORK_DIR/endpoint-registration.json"
     response_file="$WORK_DIR/endpoint-registration-response.json"
-    printf '{"token":"%s","apiUrl":"%s","apiKey":"%s","hostname":"%s"}' \
+    advertised_host=$(reported_node_host)
+    printf '{"token":"%s","apiUrl":"%s","apiKey":"%s","hostname":"%s","publicHost":"%s"}' \
         "$(json_escape "$REGISTER_TOKEN")" \
         "$(json_escape "$api_url")" \
         "$(json_escape "$key")" \
-        "$(json_escape "$NODE_PUBLIC_HOST")" >"$request_file"
+        "$(json_escape "$NODE_PUBLIC_HOST")" \
+        "$(json_escape "$advertised_host")" >"$request_file"
     chmod 0600 "$request_file"
 
     if ! status=$(curl --silent --show-error --connect-timeout 10 --max-time 30 \
@@ -2019,11 +2276,22 @@ register_node_endpoint() {
         die "Nowhere 与 OpenCtrl 已安装，但自动注册失败: $error_message"
     fi
 
+    install_node_agent "$response_file" "$key"
+
     NODE_REGISTERED=1
     log_success "节点已自动注册到 NowhereDash。"
 }
 
 show_node_result() {
+    if [[ "$MANAGEMENT_MODE" == "local" ]]; then
+        log_success "本机节点已安装，Dash 将自动接入本地 OpenCtrl，无需添加端点。"
+        return
+    fi
+    if [[ "$CONNECTION_MODE" == "agent" || -f "$AGENT_CONFIG_DIR/config.json" ]]; then
+        log_success "节点通过 Agent 连接 Dash；OpenCtrl 无需开放公网管理端口。"
+        printf 'Agent 配置: %s/config.json\nAgent 日志: journalctl -u nowhere-agent -f\n' "$AGENT_CONFIG_DIR"
+        return
+    fi
     local key scheme host base api_url import_uri registration_message
     key=$(cat "$NODE_API_KEY_FILE")
     scheme=$(node_scheme)
@@ -2077,14 +2345,21 @@ version_at_least() {
     }'
 }
 
-validate_node_versions() {
-    local controller="$1" runtime="$2"
-    if version_at_least "$controller" 2.1.0; then
-        version_at_least "$runtime" 2.0.1 ||
-            die "OpenCtrl $controller 使用 IPC，要求 Nowhere >= 2.0.1。"
-    elif version_at_least "$runtime" 2.1.1; then
-        die "Nowhere $runtime 已移除 EVENT 日志，要求 OpenCtrl >= 2.1.0。请同时升级两个组件。"
-    fi
+decode_node_component() {
+    local input="$1" result="" byte hex
+    while [[ -n "$input" ]]; do
+        if [[ "$input" == %* ]]; then
+            hex="${input:1:2}"
+            [[ "$hex" =~ ^[0-9a-fA-F]{2}$ && "$hex" != 00 ]] || return 1
+            printf -v byte '%b' "\\x$hex"
+            result+="$byte"
+            input="${input:3}"
+        else
+            result+="${input:0:1}"
+            input="${input:1}"
+        fi
+    done
+    printf '%s' "$result"
 }
 
 # Only change the first native log query. Never decode/re-encode nested
@@ -2188,6 +2463,58 @@ rollback_node_update() {
     fi
 }
 
+# Reuse is limited to installation. Explicit update continues through the
+# release download, integrity verification and existing rollback path.
+stage_existing_nowhere() {
+    local staged="$1" candidate="" output version
+    NOWHERE_REUSE_MANAGED=0
+    [[ "$ACTION" == install ]] || return 1
+    if [[ -n "$NOWHERE_EXISTING_BINARY" ]]; then
+        candidate="$NOWHERE_EXISTING_BINARY"
+        [[ "$candidate" == /* && -f "$candidate" && -x "$candidate" ]] || die "已有 Nowhere 必须是可执行文件的绝对路径。"
+    elif [[ -x "$NOWHERE_BINARY" ]]; then
+        candidate="$NOWHERE_BINARY"
+    else
+        candidate=$(command -v nowhere 2>/dev/null) || return 1
+        [[ "$candidate" == /* && -f "$candidate" && -x "$candidate" ]] || return 1
+    fi
+    output=$("$candidate" --version 2>/dev/null) || {
+        [[ -z "$NOWHERE_EXISTING_BINARY" ]] || die "无法运行指定的 Nowhere，请检查平台和架构。"
+        return 1
+    }
+    version=$(printf '%s' "$output" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' | head -n 1) || return 1
+    if ! version_at_least "$version" 3.0.0; then
+        [[ -z "$NOWHERE_EXISTING_BINARY" ]] || die "指定的 Nowhere 版本低于 3.0，不符合当前面板配置格式。"
+        log_warning "已有 Nowhere $version 不兼容当前配置，将下载所需版本。"
+        return 1
+    fi
+    if [[ -n "$NOWHERE_REQUESTED_VERSION" && "${NOWHERE_REQUESTED_VERSION#v}" != "${version#v}" ]]; then
+        [[ -z "$NOWHERE_EXISTING_BINARY" ]] || die "--nowhere-binary 版本与 --nowhere-version 不一致。"
+        return 1
+    fi
+    cp "$candidate" "$staged" || die "无法暂存已有 Nowhere。"
+    chmod 0755 "$staged"
+    [[ ! "$candidate" -ef "$NOWHERE_BINARY" ]] || NOWHERE_REUSE_MANAGED=1
+    RELEASE_VERSION="v${version#v}"
+    log_info "复用已有 Nowhere ${RELEASE_VERSION}：${candidate}，跳过下载；原安装与服务保持不变。"
+}
+
+link_owned_node_binary() {
+    local binary="$1" link="$2"
+    if [[ -L "$link" && "$(readlink "$link")" == "$binary" ]]; then return 0; fi
+    if [[ -e "$link" || -L "$link" ]]; then
+        log_info "保留已有命令入口：${link}；托管服务使用 ${binary}。"
+        return 0
+    fi
+    ln -s "$binary" "$link"
+}
+
+remove_owned_node_link() {
+    local binary="$1" link="$2"
+    if [[ -L "$link" && "$(readlink "$link")" == "$binary" ]]; then rm -f "$link"; fi
+    return 0
+}
+
 install_node() {
     local config_prepared="${1:-0}"
     local oc_staged="$WORK_DIR/openctrl"
@@ -2198,6 +2525,7 @@ install_node() {
         prepare_node_config
     fi
     validate_node_config
+    stage_node_agent
 
     if [[ "$PLATFORM" == "Darwin" ]]; then
         download_release_binary openctrl "$OPENCTRL_REPO" "$OPENCTRL_REQUESTED_VERSION" stable \
@@ -2207,18 +2535,21 @@ install_node() {
             "^openctrl_.*_linux_$GO_ARCH\\.tar\\.gz$" openctrl "$oc_staged"
     fi
     oc_version="$RELEASE_VERSION"
-    if [[ "$PLATFORM" == "Darwin" ]]; then
-        download_release_binary nowhere "$NOWHERE_REPO" "$NOWHERE_REQUESTED_VERSION" stable \
-            "^nowhere-$RUST_ARCH-apple-darwin\\.tar\\.gz$" nowhere "$nw_staged"
-    else
-        download_release_binary nowhere "$NOWHERE_REPO" "$NOWHERE_REQUESTED_VERSION" stable \
-            "^nowhere-$RUST_ARCH-unknown-linux-musl\\.tar\\.gz$" nowhere "$nw_staged"
+    if ! stage_existing_nowhere "$nw_staged"; then
+        if [[ -z "$RUST_ARCH" && "$PLATFORM" == "Darwin" ]]; then
+            die "Nowhere Release 当前仅提供 Apple Silicon (arm64) 的 macOS 产物；可用 --nowhere-binary 指定已有二进制。"
+        fi
+        [[ -n "$RUST_ARCH" ]] || die "Nowhere 官方 Release 仅支持 x86_64 和 aarch64。"
+        if [[ "$PLATFORM" == "Darwin" ]]; then
+            download_release_binary nowhere "$NOWHERE_REPO" "$NOWHERE_REQUESTED_VERSION" stable \
+                "^nowhere-$RUST_ARCH-apple-darwin\\.tar\\.gz$" nowhere "$nw_staged"
+        else
+            download_release_binary nowhere "$NOWHERE_REPO" "$NOWHERE_REQUESTED_VERSION" stable \
+                "^nowhere-$RUST_ARCH-unknown-linux-musl\\.tar\\.gz$" nowhere "$nw_staged"
+        fi
     fi
     nw_version="$RELEASE_VERSION"
-    validate_node_versions "$oc_version" "$nw_version"
-    if version_at_least "$nw_version" 2.1.0; then
-        log_warning "Morph 2.1 与 2.0.x 不兼容；morph=1 链路的 Portal、Vector、next 和第三方客户端须同步升级。"
-    fi
+    log_info "安装 OpenCtrl $oc_version 和 Nowhere $nw_version。"
 
     if node_service_is_active; then
         NODE_WAS_ACTIVE=1
@@ -2237,9 +2568,12 @@ install_node() {
     write_node_ctl
 
     install_binary_atomic "$oc_staged" "$OPENCTRL_BINARY" root "$ADMIN_GROUP"
-    install_binary_atomic "$nw_staged" "$NOWHERE_BINARY" root "$ADMIN_GROUP"
-    ln -sfn "$NOWHERE_BINARY" /usr/local/bin/nowhere
-    ln -sfn "$OPENCTRL_BINARY" /usr/local/bin/openctrl
+    if [[ "$NOWHERE_REUSE_MANAGED" -ne 1 ]]; then
+        install_binary_atomic "$nw_staged" "$NOWHERE_BINARY" root "$ADMIN_GROUP"
+    fi
+    mkdir -p "$BIN_LINK_DIR"
+    link_owned_node_binary "$NOWHERE_BINARY" "$BIN_LINK_DIR/nowhere"
+    link_owned_node_binary "$OPENCTRL_BINARY" "$BIN_LINK_DIR/openctrl"
 
     if ! start_node_service || ! wait_service_active "$NODE_SERVICE"; then
         show_node_diagnostics >&2 || true
@@ -2254,13 +2588,15 @@ install_node() {
         show_node_diagnostics >&2 || true
         die "OpenCtrl API 健康检查失败。"
     fi
-    if version_at_least "$nw_version" 2.1.1; then
+    if ! version_at_least "$nw_version" 3.0.0 && version_at_least "$nw_version" 2.1.1; then
         migrate_node_log_levels "$api_key" || die "旧日志配置迁移失败。"
     fi
     NODE_UPDATE_PENDING=0
 
     write_node_endpoint "$api_key"
-    open_firewall_port "$NODE_PORT"
+    if [[ "$NODE_LISTEN_HOST" != "127.0.0.1" && "$NODE_LISTEN_HOST" != "::1" ]]; then
+        open_firewall_port "$NODE_PORT"
+    fi
     log_success "OpenCtrl $oc_version 与 Nowhere $nw_version 已启动。"
     register_node_endpoint "$api_key"
     show_node_result
@@ -2294,7 +2630,7 @@ uninstall_dash() {
     [[ -f "$DASH_USER_MARKER" ]] && remove_user=1
     port=$(config_get "$DASH_CONFIG" PORT)
     systemctl disable --now "$DASH_SERVICE" >/dev/null 2>&1 || true
-    rm -f "$DASH_UNIT" "$DASH_CTL" /usr/local/bin/nowheredash
+    rm -f "$DASH_UNIT" "$DASH_CTL" "$BIN_LINK_DIR/nowheredash"
     rm -f "$DASH_BINARY" "$DASH_BINARY.new" "$DASH_BINARY.previous"
     remove_firewall_port "$port"
     if [[ "$PURGE" -eq 1 ]]; then
@@ -2309,11 +2645,24 @@ uninstall_dash() {
 }
 
 uninstall_node() {
-    local port remove_user=0
+    local port remove_user=0 certroot
     [[ -f "$NODE_USER_MARKER" ]] && remove_user=1
     port=$(config_get "$NODE_INSTALL_CONFIG" PORT)
+    if [[ "$PLATFORM" == "Linux" && -f "$AGENT_UNIT" && -f "$AGENT_CONFIG_DIR/config.json" ]] &&
+        jq -e --arg service "$NODE_SERVICE" --arg url "http://127.0.0.1:$port" '.nodeService == $service or (.nodeService == null and .localUrl == $url)' "$AGENT_CONFIG_DIR/config.json" >/dev/null; then
+        certroot=$(jq -r '.certRoot // "/etc/nowhere/agent-tls"' "$AGENT_CONFIG_DIR/config.json")
+        systemctl disable --now "$AGENT_SERVICE.service" || true
+        rm -f "$AGENT_UNIT"
+        safe_remove_tree "$AGENT_INSTALL_DIR"
+        safe_remove_tree "$AGENT_CONFIG_DIR"
+        safe_remove_tree "$AGENT_STATE_DIR"
+        [[ ! -d "$certroot" ]] || safe_remove_tree "$certroot"
+        systemctl daemon-reload
+    fi
     disable_node_service
-    rm -f "$NODE_UNIT" "$NODE_CTL" /usr/local/bin/nowhere /usr/local/bin/openctrl
+    rm -f "$NODE_UNIT" "$NODE_CTL"
+    remove_owned_node_link "$NOWHERE_BINARY" "$BIN_LINK_DIR/nowhere"
+    remove_owned_node_link "$OPENCTRL_BINARY" "$BIN_LINK_DIR/openctrl"
     rm -f "$OPENCTRL_BINARY" "$OPENCTRL_BINARY.new" "$OPENCTRL_BINARY.previous" \
         "$NOWHERE_BINARY" "$NOWHERE_BINARY.new" "$NOWHERE_BINARY.previous"
     remove_firewall_port "$port"
@@ -2356,6 +2705,18 @@ switch_dash_channel() {
 }
 
 dispatch_install() {
+    if [[ "$TARGET" == "all" || "$TARGET" == "dash" ]]; then
+        load_dash_config
+        if [[ "$ACTION" == "install" && "$MANAGEMENT_MODE" == "local" ]]; then
+            if [[ -f "$DASH_CONFIG" && "$(config_get "$DASH_CONFIG" MANAGEMENT_MODE)" != "local" ]]; then
+                die "已有集中管理面板不能直接转成本机模式。请为本机面板选择独立安装目录。"
+            fi
+            TARGET="all"
+            NODE_LISTEN_HOST="127.0.0.1"; NODE_LISTEN_SET=1
+            NODE_PUBLIC_HOST="127.0.0.1"; NODE_PUBLIC_SET=1
+            NODE_TLS="0"; NODE_TLS_SET=1
+        fi
+    fi
     if [[ "$PLATFORM" == "Darwin" && "$TARGET" != "nowhere" ]]; then
         die "NowhereDash Release 当前没有 macOS 产物；macOS 目前仅支持安装 Apple Silicon 节点。"
     fi

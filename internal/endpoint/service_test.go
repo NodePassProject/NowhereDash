@@ -3,12 +3,35 @@ package endpoint
 import (
 	"NowhereDash/internal/models"
 	"NowhereDash/internal/nowhere"
+	"context"
+	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestGetEndpointsCancelsWhileWaitingForDatabaseConnection(t *testing.T) {
+	database := newEndpointTestDB(t)
+	pool, err := database.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(1)
+	connection, err := pool.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err = NewService(database).GetEndpointsContext(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected database wait to respect request deadline, got %v", err)
+	}
+}
 
 func TestCreateEndpointDefaultsAPIPath(t *testing.T) {
 	db := newEndpointTestDB(t)

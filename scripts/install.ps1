@@ -401,16 +401,6 @@ function Test-VersionAtLeast([string]$Actual, [string]$Required) {
     return [version](($Actual -replace '^v', '') -replace '[-+].*$', '') -ge [version]$Required
 }
 
-function Assert-NodeVersions([string]$Controller, [string]$Runtime) {
-    if (Test-VersionAtLeast $Controller '2.1.0') {
-        if (-not (Test-VersionAtLeast $Runtime '2.0.1')) {
-            throw "OpenCtrl $Controller uses IPC and requires Nowhere >= 2.0.1."
-        }
-    } elseif (Test-VersionAtLeast $Runtime '2.1.1') {
-        throw "Nowhere $Runtime requires OpenCtrl >= 2.1.0. Upgrade both components together."
-    }
-}
-
 function Convert-NodeLogUrl([string]$Url) {
     $queryStart = $Url.IndexOf('?')
     if ($queryStart -lt 0) { return $Url }
@@ -507,10 +497,7 @@ function Install-Node {
         '^openctrl_.*_windows_amd64\.tar\.gz$' "openctrl.exe"
     $nowhere = Get-ReleaseBinary "nowhere" $NowhereRepo $NowhereVersion "stable" `
         '^nowhere-x86_64-pc-windows-msvc\.zip$' "nowhere.exe"
-    Assert-NodeVersions $openCtrl.Version $nowhere.Version
-    if (Test-VersionAtLeast $nowhere.Version '2.1.0') {
-        Write-Warning 'Morph 2.1 is incompatible with 2.0.x. Upgrade every Morph-enabled Portal, Vector, next hop and alternate client together.'
-    }
+    Write-Host "Installing OpenCtrl $($openCtrl.Version) and Nowhere $($nowhere.Version)."
 
     $task = Get-ScheduledTask -TaskName $NodeTask -ErrorAction SilentlyContinue
     $wasRunning = $null -ne $task -and $task.State -eq 'Running'
@@ -571,7 +558,7 @@ function Install-Node {
         if (-not (Test-NodeApi $apiKey $config)) {
             throw "OpenCtrl API health check failed."
         }
-        if (Test-VersionAtLeast $nowhere.Version '2.1.1') {
+        if (-not (Test-VersionAtLeast $nowhere.Version '3.0.0') -and (Test-VersionAtLeast $nowhere.Version '2.1.1')) {
             Update-NodeLogLevels $apiKey $config
         }
     } catch {

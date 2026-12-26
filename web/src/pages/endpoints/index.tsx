@@ -1,3 +1,5 @@
+import { getVersion } from "@/lib/version";
+import { maskAddress } from "@/lib/utils";
 import {
   Button,
   Card,
@@ -96,7 +98,10 @@ import { useSettings } from "@/components/providers/settings-provider";
 // 本地定义 EndpointStatus 枚举，后端通过 API 返回字符串
 type EndpointStatus = "ONLINE" | "OFFLINE" | "FAIL" | "DISCONNECT";
 // 后端返回的 Endpoint 基础结构
+import { endpointDisplayHost } from "@/lib/endpoint-host";
 interface EndpointBase {
+  publicHost?: string;
+  connectionMode?: "direct" | "agent";
   id: number;
   name: string;
   url: string;
@@ -134,7 +139,7 @@ interface EndpointFormData {
 }
 
 const INSTALL_SCRIPT_URL =
-  "https://raw.githubusercontent.com/NodePassProject/nowheredash/refs/heads/main/scripts/install.sh";
+  `https://raw.githubusercontent.com/NodePassProject/NowhereDash/v${getVersion()}/scripts/install.sh`;
 const INSTALL_SCRIPT_PATH = "/tmp/nowheredash-install.sh";
 const NOWHERE_SCRIPT_COMMANDS = {
   install: `curl -fsSL ${INSTALL_SCRIPT_URL} -o ${INSTALL_SCRIPT_PATH} && sudo bash ${INSTALL_SCRIPT_PATH} install nowhere`,
@@ -210,7 +215,7 @@ function SortableTableRow({
 }
 
 export default function EndpointsPage() {
-  const { t } = useTranslation("endpoints");
+  const { t, i18n } = useTranslation("endpoints");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -221,6 +226,8 @@ export default function EndpointsPage() {
 
   const [endpoints, setEndpoints] = useState<FormattedEndpoint[]>([]);
   const [loading, setLoading] = useState(true);
+  const endpointRequestRef = useRef<AbortController | null>(null);
+  const hasEndpointSnapshotRef = useRef(false);
   const [expandedCard, setExpandedCard] = useState<number | null>(null);
   const [deleteModalEndpoint, setDeleteModalEndpoint] =
     useState<FormattedEndpoint | null>(null);
@@ -318,6 +325,7 @@ export default function EndpointsPage() {
 
     return () => {
       isMountedRef.current = false;
+      endpointRequestRef.current?.abort();
       // 清理所有定时器
       timeoutRefs.current.forEach((id) => clearTimeout(id));
       timeoutRefs.current = [];
@@ -348,27 +356,39 @@ export default function EndpointsPage() {
   const fetchEndpoints = useCallback(async () => {
     if (!isMountedRef.current) return;
 
+    endpointRequestRef.current?.abort();
+    const controller = new AbortController();
+    endpointRequestRef.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+
     try {
-      setLoading(true);
-      const response = await fetch(buildApiUrl("/api/endpoints"));
+      if (!hasEndpointSnapshotRef.current) setLoading(true);
+      const response = await fetch(buildApiUrl("/api/endpoints"), {
+        signal: controller.signal,
+      });
 
       if (!response.ok) throw new Error(t("toast.fetchFailedDesc"));
       const data = await response.json();
 
-      if (isMountedRef.current) {
+      if (isMountedRef.current && endpointRequestRef.current === controller) {
+        hasEndpointSnapshotRef.current = true;
         setEndpoints(data);
       }
     } catch (error) {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && endpointRequestRef.current === controller) {
         console.error("获取节点列表失败:", error);
         addToast({
           title: t("toast.fetchFailed"),
-          description: t("toast.fetchFailedDesc"),
+          description: controller.signal.aborted
+            ? t("toast.fetchTimeout")
+            : t("toast.fetchFailedDesc"),
           color: "danger",
         });
       }
     } finally {
-      if (isMountedRef.current) {
+      window.clearTimeout(timeout);
+      if (isMountedRef.current && endpointRequestRef.current === controller) {
+        endpointRequestRef.current = null;
         setLoading(false);
       }
     }
@@ -383,10 +403,17 @@ export default function EndpointsPage() {
     const timer = window.setInterval(async () => {
       if (document.hidden) return;
       try {
-        const response = await fetch(buildApiUrl("/api/endpoints"));
+        if (endpointRequestRef.current) return;
+        const response = await fetch(buildApiUrl("/api/endpoints"), {
+          signal: AbortSignal.timeout(15000),
+        });
         if (!response.ok) return;
         const data = await response.json();
-        if (isMountedRef.current) setEndpoints(data);
+        if (isMountedRef.current && !endpointRequestRef.current) {
+          hasEndpointSnapshotRef.current = true;
+          setEndpoints(data);
+          setLoading(false);
+        }
       } catch {
         // Keep the current snapshot during a temporary connection failure.
       }
@@ -1746,15 +1773,24 @@ export default function EndpointsPage() {
                     <div className="flex items-center gap-2 text-default-400">
                       <FontAwesomeIcon icon={faServer} />
                       <span className="text-small truncate">
-                        {formatUrl(endpoint.url, endpoint.apiPath)}
+                        {endpointDisplayHost(endpoint)
+                          ? maskAddress(
+                              endpointDisplayHost(endpoint),
+                              settings.isPrivacyMode,
+                            )
+                          : i18n.language.startsWith("zh")
+                            ? "节点地址待上报"
+                            : "Node address not reported"}
                       </span>
                     </div>
                     <div className="flex items-center gap-2 text-default-400">
                       <FontAwesomeIcon icon={faKey} />
                       <span className="text-small font-mono flex-1 truncate">
-                        {settings.isPrivacyMode
-                          ? "•••••••••••••••••••••••••••••••••"
-                          : endpoint.apiKey}
+                        {endpoint.connectionMode === "agent"
+                          ? "Agent"
+                          : settings.isPrivacyMode
+                            ? "•••••••••••••••••••••••••••••••••"
+                            : endpoint.apiKey}
                       </span>
                     </div>
                   </div>
@@ -1908,13 +1944,17 @@ export default function EndpointsPage() {
                         </div>
                       </TableCell>
                       <TableCell className="truncate min-w-[200px]">
-                        {formatUrl(ep.url, ep.apiPath)}
+                        {ep.connectionMode === "agent"
+                          ? "Agent → Dash"
+                          : formatUrl(ep.url, ep.apiPath)}
                       </TableCell>
                       <TableCell>
                         <span className="font-mono truncate">
-                          {settings.isPrivacyMode
-                            ? "•••••••••••••••••••••••••••••••••"
-                            : ep.apiKey}
+                          {ep.connectionMode === "agent"
+                            ? "Agent"
+                            : settings.isPrivacyMode
+                              ? "•••••••••••••••••••••••••••••••••"
+                              : ep.apiKey}
                         </span>
                       </TableCell>
                       <TableCell className="min-w-[260px]">
@@ -2071,6 +2111,10 @@ export default function EndpointsPage() {
 
       <AddEndpointModal
         isOpen={isAddOpen}
+        onGenerateInstall={() => {
+          onAddOpenChange();
+          onGuidedAddOpen();
+        }}
         onAdd={handleAddEndpoint}
         onOpenChange={onAddOpenChange}
       />

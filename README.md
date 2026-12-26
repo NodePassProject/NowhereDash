@@ -75,6 +75,10 @@ Open [http://localhost:4000](http://localhost:4000).
 
 ## Configuration
 
+The default `MANAGEMENT_MODE=fleet` manages multiple endpoints using either direct Dash → OpenCtrl connections or outbound Agent → Dash connections. `MANAGEMENT_MODE=local` provides a server-local panel with an automatically provisioned loopback endpoint; install with `sudo bash install.sh install all --management-mode local --yes`.
+
+Agent installation can use node-local Certbot with a domain and ACME email entered in the installer form. The script installs Certbot and provisions certificates; the existing Certd integration remains available. See the [management modes and certificate workflow](docs/zh-CN/AGENT-DESIGN.md).
+
 <details>
 <summary><strong>Common CLI flags</strong></summary>
 
@@ -104,7 +108,7 @@ Common environment variables:
 
 ## Development
 
-Requirements: Go 1.23+, Node.js 20+, and pnpm 10+.
+Requirements: Go 1.23+, Node.js 22+, and pnpm 10+.
 
 ```bash
 cd web

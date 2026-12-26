@@ -6,6 +6,7 @@ import (
 	dbPkg "NowhereDash/internal/db"
 	"NowhereDash/internal/db/dialect"
 	log "NowhereDash/internal/log"
+	"NowhereDash/internal/management"
 	"NowhereDash/internal/netcheck"
 	"context"
 	"database/sql"
@@ -63,6 +64,9 @@ func runSetupMode(port, certFile, keyFile string) {
 			"setup_mode":  true,
 			"version":     Version,
 		})
+	})
+	r.GET("/api/management", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"mode": management.Mode(), "localEndpointId": 0, "setupMode": true})
 	})
 
 	r.GET("/api/setup/compliance", compliance.Handler)

@@ -48,7 +48,7 @@ type TunnelListResult struct {
 // Metadata belongs to OpenCtrl and is intentionally kept outside the URL.
 type PortalRequest struct {
 	Name        string             `json:"name" binding:"required"`
-	EndpointID  int64              `json:"endpointId" binding:"required"`
+	EndpointID  int64              `json:"endpointId"`
 	ListenHost  string             `json:"listenHost"`
 	ListenPort  string             `json:"listenPort"`
 	TCPPort     *string            `json:"tcpPort"`
@@ -56,6 +56,8 @@ type PortalRequest struct {
 	TCPFamily   string             `json:"tcpFamily"`
 	UDPFamily   string             `json:"udpFamily"`
 	Morph       *string            `json:"morph"`
+	Grade       *string            `json:"grade"`
+	Cipher      *string            `json:"cipher"`
 	SharedKey   string             `json:"sharedKey" binding:"required"`
 	Network     string             `json:"network"`
 	TLSMode     TLSMode            `json:"tlsMode"`
@@ -65,6 +67,9 @@ type PortalRequest struct {
 	Rate        *int64             `json:"rate"`
 	Etar        *int64             `json:"etar"`
 	Dial        string             `json:"dial"`
+	Dial4       string             `json:"dial4"`
+	Dial6       string             `json:"dial6"`
+	Out         string             `json:"out"`
 	Socks       string             `json:"socks"`
 	Next        string             `json:"next"`
 	Up          string             `json:"up"`

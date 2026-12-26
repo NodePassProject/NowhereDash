@@ -36,3 +36,17 @@ func TestSetupStaticFilesServesBrandLogos(t *testing.T) {
 		})
 	}
 }
+
+func TestSPAHTMLDoesNotCacheOldAssetReferences(t *testing.T) {
+	router := gin.New()
+	if err := setupStaticFiles(router); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/local", "/tunnels/details?id=1"} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: status=%d cache=%q", path, response.Code, response.Header().Get("Cache-Control"))
+		}
+	}
+}

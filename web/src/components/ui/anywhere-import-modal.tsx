@@ -1,5 +1,6 @@
 import {
   Button,
+  Chip,
   Modal,
   ModalBody,
   ModalContent,
@@ -10,251 +11,362 @@ import {
 } from "@heroui/react";
 import { Icon } from "@iconify/react/dist/offline";
 import QRCode from "qrcode";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-
-import {
-  absoluteSubscriptionUrl,
-  anywhereImportUrl,
-} from "@/lib/subscriptions-api";
+import { absoluteSubscriptionUrl } from "@/lib/subscriptions-api";
+import { buildClientImport, type ImportClient } from "@/lib/client-import";
 import { copyToClipboard } from "@/lib/utils/clipboard";
 
 export type AnywhereImportKind = "subscription" | "vector";
-
+type Platform = "ios" | "android" | "windows" | "macos";
+const CLIENTS: Record<ImportClient, { name: string; logo: string }> = {
+  anywhere: { name: "Anywhere", logo: "/anywhere-app-icon.png" },
+  v2rayn: { name: "v2rayN", logo: "/client-icons/v2rayn.png" },
+  shadowrocket: {
+    name: "Shadowrocket",
+    logo: "/client-icons/shadowrocket.png",
+  },
+};
+const PLATFORM_CLIENTS: Record<Platform, ImportClient[]> = {
+  ios: ["anywhere", "shadowrocket"],
+  android: ["anywhere"],
+  windows: ["anywhere", "v2rayn"],
+  macos: ["anywhere", "shadowrocket", "v2rayn"],
+};
 interface AnywhereImportModalProps {
   isOpen: boolean;
   importUrl: string;
   kind: AnywhereImportKind;
   headerAction?: ReactNode;
+  bodyStart?: ReactNode;
   onOpenChange: (open: boolean) => void;
 }
-
 export default function AnywhereImportModal({
   isOpen,
   importUrl,
   kind,
   headerAction,
+  bodyStart,
   onOpenChange,
 }: AnywhereImportModalProps) {
-  const { t } = useTranslation("subscriptions");
+  const { t, i18n } = useTranslation("subscriptions");
+  const zh = i18n.language.startsWith("zh");
+  const text = (cn: string, en: string) => (zh ? cn : en);
+  const [platform, setPlatform] = useState<Platform>("ios");
+  const [client, setClient] = useState<ImportClient>("anywhere");
   const [qrDataUrl, setQrDataUrl] = useState("");
   const [qrError, setQrError] = useState(false);
   const [copied, setCopied] = useState(false);
-
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>();
   const normalizedImportUrl = useMemo(
     () => absoluteSubscriptionUrl(importUrl),
     [importUrl],
   );
-  const anywhereUrl = useMemo(
-    () => anywhereImportUrl(normalizedImportUrl),
-    [normalizedImportUrl],
+  const clientImport = useMemo(
+    () => buildClientImport(normalizedImportUrl, kind, client),
+    [normalizedImportUrl, kind, client],
   );
+  const app = CLIENTS[client];
   const isVector = kind === "vector";
-  const copyToast = t(
-    isVector ? "import.vectorToast.copied" : "import.toast.copied",
-  );
-
   useEffect(() => {
     if (!isOpen) return;
-
+    const ua = navigator.userAgent;
+    setPlatform(
+      /android/i.test(ua)
+        ? "android"
+        : /iPhone|iPad|iPod/i.test(ua) ||
+            (/Mac/i.test(ua) && navigator.maxTouchPoints > 1)
+          ? "ios"
+          : /Mac/i.test(ua)
+            ? "macos"
+            : "windows",
+    );
+    setClient("anywhere");
+  }, [isOpen]);
+  useEffect(() => {
     setCopied(false);
-  }, [importUrl, isOpen, kind]);
-
+    return () => clearTimeout(copyTimer.current);
+  }, [importUrl, isOpen, client]);
   useEffect(() => {
     let active = true;
-
-    if (!isOpen || !normalizedImportUrl) {
-      setQrDataUrl("");
-      setQrError(false);
-
-      return;
-    }
-
     setQrDataUrl("");
     setQrError(false);
-    QRCode.toDataURL(normalizedImportUrl, {
-      errorCorrectionLevel: "M",
-      margin: 2,
-      width: 360,
-      color: { dark: "#111827", light: "#ffffff" },
-    })
-      .then((value) => {
-        if (active) setQrDataUrl(value);
+    if (isOpen && clientImport.qrUrl) {
+      QRCode.toDataURL(clientImport.qrUrl, {
+        errorCorrectionLevel: "M",
+        margin: 2,
+        width: 400,
+        color: { dark: "#111827", light: "#ffffff" },
       })
-      .catch(() => {
-        if (active) setQrError(true);
-      });
-
+        .then((value) => {
+          if (active) setQrDataUrl(value);
+        })
+        .catch(() => {
+          if (active) setQrError(true);
+        });
+    }
     return () => {
       active = false;
     };
-  }, [isOpen, normalizedImportUrl]);
-
-  const copyImportUrl = async () => {
-    if (!normalizedImportUrl) return;
-
-    await copyToClipboard(normalizedImportUrl, copyToast);
+  }, [isOpen, clientImport.qrUrl]);
+  async function copyUrl() {
+    if (!clientImport.subscriptionUrl) return;
+    await copyToClipboard(
+      clientImport.subscriptionUrl,
+      t(isVector ? "import.vectorToast.copied" : "import.toast.copied"),
+    );
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
-
-  const importToAnywhere = () => {
-    if (anywhereUrl) window.location.assign(anywhereUrl);
-  };
-
-  const title = t(isVector ? "import.vectorTitle" : "import.title");
-  const unavailable = t(
-    isVector ? "import.vectorUnavailable" : "import.unavailable",
-  );
-  const qrAlt = t(isVector ? "import.vectorQrAlt" : "import.qrAlt");
-  const qrLead = t(isVector ? "import.vectorQrLead" : "import.qrLead");
-  const qrHint = t(isVector ? "import.vectorQrHint" : "import.qrHint");
-  const copyLabel = t(
-    isVector ? "import.copyVectorUrl" : "import.copySubscriptionUrl",
-  );
-
+    clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopied(false), 1600);
+  }
+  const hint =
+    client === "v2rayn"
+      ? t("import.clients.v2raynHint")
+      : client === "shadowrocket"
+        ? t("import.clients.shadowrocketHint")
+        : text(
+            "使用客户端扫码，或在当前设备上一键导入。",
+            "Scan in the client or import on this device.",
+          );
   return (
-    <>
-      <Modal
-        isOpen={isOpen}
-        placement="center"
-        scrollBehavior="inside"
-        size="xl"
-        onOpenChange={onOpenChange}
-      >
-        <ModalContent>
-          {() => (
-            <>
-              <ModalHeader className="border-b border-default-100 px-5 py-3.5 pr-12">
-                <div className="flex min-w-0 items-center gap-2">
-                  <p className="text-lg font-semibold">{title}</p>
-                  {headerAction}
-                </div>
-              </ModalHeader>
-
-              <ModalBody className="gap-3 px-5 py-4">
-                {!normalizedImportUrl ? (
-                  <div className="flex min-h-44 flex-col items-center justify-center gap-3 rounded-xl border border-warning-200 bg-warning-50 px-5 text-center text-sm text-warning-700 dark:border-warning-800/60 dark:bg-warning-900/20 dark:text-warning-300">
-                    <Icon icon="lucide:circle-alert" width={24} />
-                    <span>{unavailable}</span>
-                  </div>
-                ) : (
-                  <Tabs
-                    aria-label={t("import.methods.label")}
-                    classNames={{
-                      base: "flex w-full justify-center",
-                      tabList:
-                        "w-auto rounded-lg bg-default-100/80 p-1 dark:bg-default-100/40",
-                      tab: "h-11 min-w-60 px-3",
-                      tabContent: "group-data-[selected=true]:text-primary",
-                      cursor: "rounded-md bg-content1 shadow-small",
-                      panel: "w-full px-0 pt-3",
-                    }}
-                    color="primary"
-                    defaultSelectedKey="anywhere"
-                    variant="solid"
-                  >
-                    <Tab
-                      key="anywhere"
-                      title={
-                        <span className="flex items-center gap-2.5 text-left">
-                          <img
-                            alt="Anywhere"
-                            className="size-7 shrink-0 rounded-lg object-cover shadow-small"
-                            src="/anywhere-app-icon.png"
-                          />
-                          <span className="flex min-w-0 flex-col items-start leading-tight">
-                            <span className="text-sm font-semibold">
-                              {t("import.methods.anywhere")}
-                            </span>
-                            <span className="mt-0.5 text-[11px] font-normal text-default-500">
-                              {t("import.appDescription")}
-                            </span>
-                          </span>
-                        </span>
-                      }
+    <Modal
+      isOpen={isOpen}
+      placement="center"
+      scrollBehavior="inside"
+      size="3xl"
+      onOpenChange={onOpenChange}
+      classNames={{
+        base: "max-h-[90dvh]",
+        closeButton: "top-4 right-4",
+        header: "shrink-0",
+        body: "min-h-0",
+      }}
+    >
+      <ModalContent>
+        <ModalHeader className="flex items-center justify-between gap-3 border-b border-divider px-6 py-5 pr-14">
+          <div>
+            <h2 className="text-lg font-semibold">
+              {t(isVector ? "import.vectorTitle" : "import.title")}
+            </h2>
+            <p className="mt-1 text-xs font-normal text-default-500">
+              {text("选择设备与客户端", "Choose your device and client")}
+            </p>
+          </div>
+          {headerAction}
+        </ModalHeader>
+        <ModalBody className="gap-5 bg-default-50/50 px-5 py-5 sm:px-6">
+          <Tabs
+            aria-label={text("设备类型", "Device type")}
+            selectedKey={platform}
+            onSelectionChange={(key) => {
+              const next = String(key) as Platform;
+              setPlatform(next);
+              if (!PLATFORM_CLIENTS[next].includes(client))
+                setClient("anywhere");
+            }}
+            fullWidth
+            variant="light"
+            classNames={{
+              base: "w-full",
+              tabList: "w-full rounded-xl bg-default-100 p-1",
+              tab: "h-10 px-2",
+              cursor: "rounded-lg bg-content1 shadow-small",
+              tabContent: "group-data-[selected=true]:text-primary",
+            }}
+          >
+            <Tab
+              key="ios"
+              title={
+                <span className="flex items-center gap-2">
+                  <Icon icon="lucide:smartphone" width={17} />
+                  iOS
+                </span>
+              }
+            />
+            <Tab
+              key="android"
+              title={
+                <span className="flex items-center gap-2">
+                  <Icon icon="ri:android-fill" width={17} />
+                  Android
+                </span>
+              }
+            />
+            <Tab
+              key="windows"
+              title={
+                <span className="flex items-center gap-2">
+                  <Icon icon="ri:windows-fill" width={17} />
+                  Windows
+                </span>
+              }
+            />
+            <Tab
+              key="macos"
+              title={
+                <span className="flex items-center gap-2">
+                  <Icon icon="lucide:laptop" width={17} />
+                  macOS
+                </span>
+              }
+            />
+          </Tabs>
+          <div className="grid min-w-0 gap-5 md:grid-cols-[minmax(0,1fr)_280px]">
+            <div className="min-w-0 space-y-4">
+              <div
+                className="space-y-2.5"
+                role="group"
+                aria-label={t("import.clients.label")}
+              >
+                {PLATFORM_CLIENTS[platform].map((key) => {
+                  const entry = CLIENTS[key];
+                  const selected = client === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setClient(key)}
+                      className={`flex w-full items-center gap-3 rounded-2xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? "border-primary/50 bg-primary-50/50 dark:bg-primary-900/15" : "border-divider bg-content1 hover:border-default-400"}`}
                     >
-                      <div className="space-y-3">
-                        <div className="min-w-0 space-y-3">
-                          <div className="mx-auto flex size-[min(72vw,248px)] items-center justify-center overflow-hidden rounded-lg border border-default-200 bg-white p-2.5 shadow-small">
-                            {qrError ? (
-                              <p className="px-4 text-center text-sm text-danger">
-                                {t("import.qrError")}
-                              </p>
-                            ) : qrDataUrl ? (
-                              <img
-                                alt={qrAlt}
-                                className="size-full object-contain"
-                                src={qrDataUrl}
-                              />
-                            ) : (
-                              <Spinner label={t("import.qrGenerating")} />
-                            )}
-                          </div>
-
-                          <div className="space-y-2.5">
-                            <p className="text-sm font-semibold">{qrLead}</p>
-                            <div className="flex items-start gap-2 rounded-lg bg-default-100/80 px-3 py-2.5 text-xs leading-5 text-default-600 dark:bg-default-100/30">
-                              <Icon
-                                className="mt-0.5 shrink-0 text-primary"
-                                icon="lucide:circle-alert"
-                                width={15}
-                              />
-                              <span>{qrHint}</span>
-                            </div>
-                            <ol className="grid gap-1.5 text-sm text-default-700">
-                              <li className="flex items-center gap-2.5">
-                                <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary-50 text-[11px] font-semibold text-primary dark:bg-primary-900/25">
-                                  1
-                                </span>
-                                <span>{t("import.qrStepOne")}</span>
-                              </li>
-                              <li className="flex items-center gap-2.5">
-                                <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary-50 text-[11px] font-semibold text-primary dark:bg-primary-900/25">
-                                  2
-                                </span>
-                                <span>{t("import.qrStepTwo")}</span>
-                              </li>
-                            </ol>
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <Button
-                              color="primary"
-                              isDisabled={!anywhereUrl}
+                      <img
+                        src={entry.logo}
+                        alt={`${entry.name} logo`}
+                        className="size-12 shrink-0 rounded-xl bg-white object-contain"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold">
+                            {entry.name}
+                          </span>
+                          {key === "anywhere" && (
+                            <Chip
                               size="sm"
-                              startContent={
-                                <Icon icon="lucide:download" width={16} />
-                              }
-                              onPress={importToAnywhere}
-                            >
-                              {t("import.action")}
-                            </Button>
-                            <Button
                               color="primary"
-                              isDisabled={!normalizedImportUrl}
-                              size="sm"
-                              startContent={
-                                <Icon
-                                  icon={copied ? "lucide:check" : "lucide:copy"}
-                                  width={16}
-                                />
-                              }
-                              onPress={() => void copyImportUrl()}
+                              variant="flat"
+                              className="h-5 text-[10px]"
                             >
-                              {copied ? t("import.copied") : copyLabel}
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    </Tab>
-                  </Tabs>
+                              {text("推荐", "Recommended")}
+                            </Chip>
+                          )}
+                        </span>
+                        <span className="mt-1 block text-xs text-default-500">
+                          {key === "v2rayn"
+                            ? text("Nowhere 专用版本", "Nowhere edition")
+                            : key === "shadowrocket"
+                              ? "iOS / macOS"
+                              : text("多平台客户端", "Multi-platform client")}
+                        </span>
+                      </span>
+                      <span
+                        className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${selected ? "border-primary bg-primary text-white" : "border-default-300"}`}
+                      >
+                        {selected && <Icon icon="lucide:check" width={13} />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {bodyStart && (
+                <div className="rounded-xl border border-divider bg-content1 p-3">
+                  {bodyStart}
+                </div>
+              )}
+              <div className="rounded-xl border border-divider bg-content1 p-4">
+                <p className="text-xs leading-5 text-default-500">{hint}</p>
+                {client === "v2rayn" && (
+                  <a
+                    className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary"
+                    href="https://github.com/Mecozea/v2rayN/releases"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {text("获取 Nowhere 版 v2rayN", "Get v2rayN · Nowhere")}
+                    <Icon icon="lucide:external-link" width={12} />
+                  </a>
                 )}
-              </ModalBody>
-            </>
-          )}
-        </ModalContent>
-      </Modal>
-    </>
+              </div>
+            </div>
+            <section
+              className="flex min-w-0 flex-col items-center rounded-2xl border border-divider bg-content1 p-4"
+              aria-label={text("导入操作", "Import actions")}
+            >
+              <div className="mb-3 flex items-center gap-2">
+                <img
+                  src={app.logo}
+                  alt=""
+                  className="size-6 rounded-md bg-white object-contain"
+                />
+                <h3 className="text-sm font-semibold">{app.name}</h3>
+              </div>
+              <div className="flex aspect-square w-full max-w-[240px] items-center justify-center overflow-hidden rounded-xl border border-default-200 bg-white p-2">
+                {!normalizedImportUrl ? (
+                  <p className="px-3 text-center text-xs text-default-600">
+                    {t(
+                      isVector
+                        ? "import.vectorUnavailable"
+                        : "import.unavailable",
+                    )}
+                  </p>
+                ) : qrError ? (
+                  <p className="px-3 text-center text-xs text-danger">
+                    {t("import.qrError")}
+                  </p>
+                ) : qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={t(isVector ? "import.vectorQrAlt" : "import.qrAlt")}
+                    className="size-full object-contain"
+                  />
+                ) : (
+                  <Spinner size="sm" label={t("import.qrGenerating")} />
+                )}
+              </div>
+              <p className="mt-3 text-center text-xs text-default-500">
+                {t("import.clients.qrHint", { client: app.name })}
+              </p>
+              <div className="mt-4 flex w-full flex-col gap-2">
+                {clientImport.importUrl && (
+                  <Button
+                    color="primary"
+                    size="sm"
+                    className="w-full"
+                    isDisabled={!normalizedImportUrl}
+                    startContent={<Icon icon="lucide:download" width={16} />}
+                    onPress={() => {
+                      if (clientImport.importUrl)
+                        window.location.assign(clientImport.importUrl);
+                    }}
+                  >
+                    {t("import.clients.action", { client: app.name })}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="flat"
+                  className="w-full"
+                  isDisabled={!normalizedImportUrl}
+                  startContent={
+                    <Icon
+                      icon={copied ? "lucide:check" : "lucide:copy"}
+                      width={16}
+                    />
+                  }
+                  onPress={() => void copyUrl()}
+                >
+                  {copied
+                    ? t("import.copied")
+                    : t(
+                        isVector
+                          ? "import.copyVectorUrl"
+                          : "import.copySubscriptionUrl",
+                      )}
+                </Button>
+              </div>
+            </section>
+          </div>
+        </ModalBody>
+      </ModalContent>
+    </Modal>
   );
 }

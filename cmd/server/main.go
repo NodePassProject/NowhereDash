@@ -8,6 +8,7 @@ import (
 	// "NowhereDash/internal/lifecycle"
 	"NowhereDash/internal/endpointtraffic"
 	log "NowhereDash/internal/log"
+	"NowhereDash/internal/management"
 	"NowhereDash/internal/nowhere"
 	"NowhereDash/internal/router"
 	"NowhereDash/internal/sse"
@@ -19,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -269,6 +271,9 @@ func setupStaticFiles(ginRouter *gin.Engine) error {
 			return
 		}
 		// 其他路径返回 index.html 支持 SPA
+		// Entry HTML must be revalidated across releases. Caching it can load
+		// removed hashed chunks after an upgrade and leave the panel blank.
+		c.Header("Cache-Control", "no-store")
 		indexData, err := distSubFS.Open("index.html")
 		if err != nil {
 			c.String(500, "Failed to load index.html")
@@ -308,6 +313,13 @@ func initializeServices(sseDebugLog, disableSSELog, demoMode bool) (*gorm.DB, *a
 	}
 
 	// 初始化端点缓存
+	managementConfig, err := management.FromEnv()
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, nil, err
+	}
+	if _, err = management.Bootstrap(gormDB, managementConfig); err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, nil, err
+	}
 	if err := nowhere.InitializeCache(gormDB); err != nil {
 		log.Errorf("初始化端点缓存失败: %v", err)
 	} else {
@@ -343,7 +355,7 @@ func initializeServices(sseDebugLog, disableSSELog, demoMode bool) (*gorm.DB, *a
 // startHTTPServer 启动HTTP/HTTPS服务器
 func startHTTPServer(ginRouter *gin.Engine, port, certFile, keyFile string) *http.Server {
 	// 组合监听地址
-	addr := fmt.Sprintf(":%s", port)
+	addr := net.JoinHostPort(os.Getenv("LISTEN_HOST"), port)
 
 	// 创建HTTP服务器
 	server := &http.Server{

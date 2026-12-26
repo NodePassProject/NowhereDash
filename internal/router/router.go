@@ -7,8 +7,10 @@ import (
 	"NowhereDash/internal/dashboard"
 	"NowhereDash/internal/endpoint"
 	"NowhereDash/internal/group"
+	"NowhereDash/internal/management"
 	"NowhereDash/internal/metrics"
 	"NowhereDash/internal/middleware"
+	"NowhereDash/internal/models"
 	"NowhereDash/internal/sse"
 	"NowhereDash/internal/subscription"
 	"NowhereDash/internal/tunnel"
@@ -34,6 +36,25 @@ func SetupRouter(db *gorm.DB, sseService *sse.Service, sseManager *sse.Manager, 
 	// 全局中间件
 	r.Use(corsMiddleware())
 	r.Use(subscriptionNoStoreMiddleware())
+	r.Use(func(c *gin.Context) {
+		if management.Mode() == "local" {
+			path := c.Request.URL.Path
+			blocked := strings.HasPrefix(path, "/api/agent/") || path == "/api/endpoints/register" || path == "/api/endpoints/registration-token" || (c.Request.Method == "POST" && (path == "/api/endpoints" || path == "/api/data/import" || path == "/api/data/batch-import")) || (c.Request.Method == "DELETE" && strings.HasPrefix(path, "/api/endpoints/") && !strings.Contains(strings.TrimPrefix(path, "/api/endpoints/"), "/"))
+			if blocked {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "local mode manages only this server; remote endpoint registration is disabled"})
+				return
+			}
+		}
+		c.Next()
+	})
+	r.GET("/api/management", func(c *gin.Context) {
+		var ep models.Endpoint
+		if management.Mode() == "local" {
+			db.Select("id").Where("is_local = ?", true).First(&ep)
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"mode": management.Mode(), "localEndpointId": ep.ID})
+	})
 
 	// 健康检查
 	r.GET("/api/health", func(c *gin.Context) {
@@ -106,12 +127,18 @@ func setupAPIRoutes(r *gin.Engine, db *gorm.DB, sseService *sse.Service, sseMana
 		{
 			// 设置各模块的受保护路由
 			api.SetupEndpointRegistrationRoutes(apiGroup, protectedGroup, endpointService, sseManager)
+			api.SetupAgentRoutes(apiGroup, protectedGroup, db, sseManager)
 			api.SetupEndpointRoutes(protectedGroup, endpointService, sseManager)
 			api.SetupTunnelRoutes(protectedGroup, tunnelService, sseManager, sseProcessor)
 			api.SetupSSERoutes(protectedGroup, sseService, sseManager)
 			api.SetupWebSocketRoutes(protectedGroup, wsService)
 			api.SetupDashboardRoutes(protectedGroup, dashboardService)
 			api.SetupHistoryCleanupRoutes(protectedGroup, db, cleanupService)
+			api.SetupCertdRoutes(protectedGroup, db)
+			api.SetupCertificateRoutes(protectedGroup, db)
+			api.SetupEgressRoutes(protectedGroup, db)
+			api.SetupTopologyRoutes(protectedGroup, db)
+			api.SetupLocalRoutes(protectedGroup, db, sseManager)
 			api.SetupDataRoutes(protectedGroup, db, sseManager, endpointService, tunnelService)
 			api.SetupGroupRoutes(protectedGroup, groupService)
 			api.SetupVersionRoutes(protectedGroup, version)

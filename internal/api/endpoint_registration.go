@@ -1,11 +1,14 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"NowhereDash/internal/agent"
 	"NowhereDash/internal/endpoint"
 	log "NowhereDash/internal/log"
 	"NowhereDash/internal/sse"
@@ -52,7 +55,9 @@ func SetupEndpointRegistrationRoutes(
 
 func (h *EndpointRegistrationHandler) HandleIssueToken(c *gin.Context) {
 	var req struct {
-		Name string `json:"name"`
+		Name           string                  `json:"name"`
+		ConnectionMode string                  `json:"connectionMode"`
+		Certificate    agent.CertificateConfig `json:"certificate"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
@@ -69,7 +74,7 @@ func (h *EndpointRegistrationHandler) HandleIssueToken(c *gin.Context) {
 		return
 	}
 
-	token, claims, err := h.tokens.Issue(name)
+	token, claims, err := h.tokens.IssueWithOptions(name, req.ConnectionMode, req.Certificate)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, endpoint.ErrTooManyRegistrationTokens) {
@@ -100,8 +105,16 @@ func (h *EndpointRegistrationHandler) HandleRegisterEndpoint(c *gin.Context) {
 	}
 
 	var created *endpoint.Endpoint
+	agentToken := ""
 	err = h.tokens.Use(req.Token, func(claims endpoint.RegistrationClaims) error {
 		createReq.Name = strings.TrimSpace(claims.Name)
+		createReq.ConnectionMode, createReq.Certificate = claims.ConnectionMode, claims.Certificate
+		if claims.ConnectionMode == "agent" {
+			createReq.AgentID = agent.RandomToken()
+			agentToken = agent.RandomToken()
+			digest := sha256.Sum256([]byte(agentToken))
+			createReq.AgentTokenHash = hex.EncodeToString(digest[:])
+		}
 		var createErr error
 		created, createErr = h.endpointService.CreateEndpoint(createReq)
 		return createErr
@@ -115,7 +128,7 @@ func (h *EndpointRegistrationHandler) HandleRegisterEndpoint(c *gin.Context) {
 		return
 	}
 
-	if h.sseManager != nil && created != nil {
+	if h.sseManager != nil && created != nil && created.ConnectionMode != "agent" {
 		go func(ep *endpoint.Endpoint) {
 			log.Infof("[Master-%v] 安装器注册成功，准备启动 SSE 监听", ep.ID)
 			if connectErr := h.sseManager.ConnectEndpoint(ep.ID, ep.URL, ep.APIPath, ep.APIKey); connectErr != nil {
@@ -125,8 +138,12 @@ func (h *EndpointRegistrationHandler) HandleRegisterEndpoint(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusCreated, gin.H{
-		"success":    true,
-		"message":    "Endpoint registered successfully",
-		"endpointId": created.ID,
+		"success":        true,
+		"message":        "Endpoint registered successfully",
+		"endpointId":     created.ID,
+		"agentId":        created.AgentID,
+		"agentToken":     agentToken,
+		"connectionMode": created.ConnectionMode,
+		"certificate":    agent.CertificateConfig{Provider: created.CertificateProvider, Domain: created.CertificateDomain, Email: created.ACMEEmail},
 	})
 }

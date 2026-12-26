@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	BackupVersion       = 4
+	BackupVersion       = 6
 	LegacyBackupVersion = 2
 )
 
@@ -27,6 +27,8 @@ type BackupInstance struct {
 	TCPFamily  string             `json:"tcpFamily,omitempty"`
 	UDPFamily  string             `json:"udpFamily,omitempty"`
 	Morph      *string            `json:"morph,omitempty"`
+	Grade      *string            `json:"grade,omitempty"`
+	Cipher     *string            `json:"cipher,omitempty"`
 	SharedKey  *string            `json:"sharedKey"`
 	Network    *string            `json:"network"`
 	TLSMode    string             `json:"tlsMode"`
@@ -36,6 +38,9 @@ type BackupInstance struct {
 	Rate       *int64             `json:"rate"`
 	Etar       *int64             `json:"etar"`
 	Dial       *string            `json:"dial"`
+	Dial4      *string            `json:"dial4,omitempty"`
+	Dial6      *string            `json:"dial6,omitempty"`
+	Out        *string            `json:"out,omitempty"`
 	Socks      *string            `json:"socks"`
 	Next       *string            `json:"next"`
 	Up         *string            `json:"up"`
@@ -86,8 +91,10 @@ func tunnelToBackupInstance(item models.Tunnel) BackupInstance {
 		ListenPort: item.ListenPort, SharedKey: item.SharedKey, Network: item.Network,
 		TCPPort: item.TCPPort, UDPPort: item.UDPPort,
 		TCPFamily: item.TCPFamily, UDPFamily: item.UDPFamily, Morph: item.Morph,
+		Grade: item.Grade, Cipher: item.Cipher,
 		TLSMode: string(item.TLSMode), CertPath: item.CertPath, KeyPath: item.KeyPath,
 		ALPN: item.ALPN, Rate: item.Rate, Etar: item.Etar, Dial: item.Dial, Socks: item.Socks,
+		Dial4: item.Dial4, Dial6: item.Dial6, Out: item.Out,
 		Next: item.Next, Up: item.Up, Down: item.Down, Mux: item.Mux, Sni: item.Sni,
 		Pin: item.Pin, LogLevel: string(item.LogLevel), Restart: item.Restart, Tags: item.Tags, Peer: item.Peer,
 	}
@@ -116,9 +123,11 @@ func (item BackupInstance) portalRequest(endpointID int64) tunnel.PortalRequest 
 		Name: item.Name, EndpointID: endpointID, ListenHost: item.ListenHost, ListenPort: item.ListenPort,
 		TCPPort: item.TCPPort, UDPPort: item.UDPPort,
 		TCPFamily: item.TCPFamily, UDPFamily: item.UDPFamily, Morph: item.Morph,
+		Grade: item.Grade, Cipher: item.Cipher,
 		SharedKey: backupValue(item.SharedKey), Network: backupValue(item.Network), TLSMode: models.TLSMode(item.TLSMode),
 		CertPath: backupValue(item.CertPath), KeyPath: backupValue(item.KeyPath), ALPN: backupValue(item.ALPN),
 		Rate: item.Rate, Etar: item.Etar, Dial: backupValue(item.Dial), Socks: backupValue(item.Socks),
+		Dial4: backupValue(item.Dial4), Dial6: backupValue(item.Dial6), Out: backupValue(item.Out),
 		Next: backupValue(item.Next), Up: backupValue(item.Up), Down: backupValue(item.Down), Mux: mux,
 		Sni: backupValue(item.Sni), Pin: backupValue(item.Pin), LogLevel: models.LogLevel(item.LogLevel),
 		Restart: restart, Tags: item.Tags, Peer: item.Peer, EnableStore: true,
@@ -167,7 +176,7 @@ func (h *TunnelHandler) HandleImportInstances(c *gin.Context) {
 		return
 	}
 	if input.Version < LegacyBackupVersion || input.Version > BackupVersion {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Only NowhereDash backup versions 2, 3 and 4 are supported"})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Only NowhereDash backup versions 2 through 5 are supported; legacy configurations must satisfy Nowhere 3 rules"})
 		return
 	}
 	var endpointCount int64

@@ -1,3 +1,6 @@
+import { maskAddress } from "@/lib/utils";
+import NodeCertificatesButton from "@/components/settings/node-certificates-button";
+import NodeAgentButton from "@/components/settings/node-agent-button";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Button,
@@ -80,7 +83,9 @@ const WINDOWS_UNINSTALL_COMMAND = `Invoke-WebRequest -UseBasicParsing '${INSTALL
 type UninstallPlatform = "unix" | "windows";
 
 // 主控详情接口定义
+import { endpointDisplayHost } from "@/lib/endpoint-host";
 interface EndpointDetail extends EndpointBilling {
+  connectionMode?: "direct" | "agent";
   id: number;
   name: string;
   url: string;
@@ -115,7 +120,7 @@ interface EndpointStats {
 }
 
 export default function EndpointDetailPage() {
-  const { t } = useTranslation("endpoints");
+  const { t, i18n } = useTranslation("endpoints");
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const endpointId = searchParams.get("id");
@@ -1290,6 +1295,12 @@ export default function EndpointDetailPage() {
           )}
         </div>
         <div className="flex items-center gap-2 md:gap-4 flex-wrap">
+          {endpointId && (
+            <>
+              <NodeCertificatesButton endpointId={Number(endpointId)} />
+              <NodeAgentButton endpointId={Number(endpointId)} />
+            </>
+          )}
           <Button
             className="hidden md:flex"
             color="default"
@@ -1621,11 +1632,14 @@ export default function EndpointDetailPage() {
                     <span>{t("details.info.serverAddress")}</span>
                   </div>
                   <p className="text-small font-mono truncate">
-                    {formatUrlWithPrivacy(
-                      endpointDetail.url,
-                      endpointDetail.apiPath,
-                      settings.isPrivacyMode,
-                    )}
+                    {endpointDisplayHost(endpointDetail)
+                      ? maskAddress(
+                          endpointDisplayHost(endpointDetail),
+                          settings.isPrivacyMode,
+                        )
+                      : i18n.language.startsWith("zh")
+                        ? "节点地址待上报"
+                        : "Node address not reported"}
                   </p>
                 </div>
 

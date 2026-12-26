@@ -45,6 +45,7 @@ interface EndpointFormData extends Omit<EndpointDraft, "connectionIP"> {
 }
 
 interface AddEndpointModalProps {
+  onGenerateInstall?: () => void;
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onAdd?: (data: EndpointFormData) => Promise<void>;
@@ -53,11 +54,12 @@ interface AddEndpointModalProps {
 type ModalStep = "form" | "import";
 
 export default function AddEndpointModal({
+  onGenerateInstall,
   isOpen,
   onOpenChange,
   onAdd,
 }: AddEndpointModalProps) {
-  const { t } = useTranslation("endpoints");
+  const { t, i18n } = useTranslation("endpoints");
   const [step, setStep] = useState<ModalStep>("form");
   const [billing, setBilling] = useState(billingForm);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
@@ -385,6 +387,17 @@ export default function AddEndpointModal({
                       </div>
 
                       <div className="grid w-full grid-cols-1 gap-4 md:grid-cols-1">
+                        {onGenerateInstall && (
+                          <Button
+                            variant="flat"
+                            color="primary"
+                            onPress={onGenerateInstall}
+                          >
+                            {i18n.language.startsWith("zh")
+                              ? "选择主动 / 被动连接并生成安装脚本"
+                              : "Choose connection mode and generate an install script"}
+                          </Button>
+                        )}
                         {/* 主控名称 */}
                         <Input
                           isRequired

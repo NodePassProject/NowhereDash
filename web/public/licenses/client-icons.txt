@@ -1,0 +1,7 @@
+Client brand images
+
+v2rayn.png and shadowrocket.png were reused from the user's local Avaulon project,
+web/public/images/v2rayN.png and web/public/images/shadowrocket.png.
+They identify their respective clients. Brand names and images remain the
+property of their respective owners; no endorsement is implied.
+The existing Anywhere icon is retained at /anywhere-app-icon.png.

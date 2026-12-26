@@ -58,7 +58,7 @@ func seedPortal(t *testing.T, db *gorm.DB, host string, status models.TunnelStat
 	if err := db.Create(&endpoint).Error; err != nil {
 		t.Fatalf("create endpoint: %v", err)
 	}
-	sharedKey, alpn := "key:/@", "now/1 test"
+	sharedKey, alpn := "0123456789abcdef0123456789abcdef", "now/1 test"
 	portal := models.Tunnel{
 		Name: "SG node 01", EndpointID: endpoint.ID, Type: models.TunnelTypePortal,
 		Status: status, ListenHost: "*", ListenPort: "20001", TLSMode: models.TLS1,
@@ -206,17 +206,32 @@ func TestOverLimitSubscriptionStopsAllRunningPortals(t *testing.T) {
 	}
 }
 
+func TestRenderNW36MorphProfile(t *testing.T) {
+	portal := nowhere.ParseTunnelURL("portal://0123456789abcdef0123456789abcdef@*/tcp:2000?grade=full&cipher=chacha")
+	portal.Endpoint = models.Endpoint{Hostname: "entry.example"}
+	lines := renderPortal(portal, Preferences{UpCarrier: "tcp"})
+	if len(lines) != 1 || !strings.Contains(lines[0], "grade=full&cipher=chacha") {
+		t.Fatalf("subscription profile lost: %v", lines)
+	}
+	off := "0"
+	portal.Morph = &off
+	lines = renderPortal(portal, Preferences{UpCarrier: "tcp"})
+	if len(lines) != 1 || strings.Contains(lines[0], "grade=") || strings.Contains(lines[0], "cipher=") {
+		t.Fatalf("disabled Morph exported profile: %v", lines)
+	}
+}
+
 func TestRenderV2PortalPreservesEndpointAndMorph(t *testing.T) {
-	portal := nowhere.ParseTunnelURL("portal://secret@*/tcp4:2006/udp6:2017?morph=1")
+	portal := nowhere.ParseTunnelURL("portal://0123456789abcdef0123456789abcdef@*/tcp4:2006/udp6:2017?morph=1")
 	portal.Name = "v2"
 	portal.Endpoint = models.Endpoint{Hostname: "entry.example"}
 	lines := renderPortal(portal, Preferences{UpCarrier: "tcp", DownCarrier: "udp"})
-	if len(lines) != 1 || !strings.Contains(lines[0], "entry.example/tcp4:2006/udp6:2017?") || !strings.Contains(lines[0], "morph=1") || strings.Contains(lines[0], "alpn=") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "entry.example:2006?") || !strings.Contains(lines[0], "net=tcp") || !strings.Contains(lines[0], "morph=1") || strings.Contains(lines[0], "alpn=") {
 		t.Fatalf("v2 settings lost: %v", lines)
 	}
 	portal.Endpoint.Hostname = "192.0.2.1"
 	lines = renderPortal(portal, Preferences{ExpandCarrierCombos: true})
-	if len(lines) != 1 || !strings.Contains(lines[0], "192.0.2.1/tcp4:2006?") || !strings.Contains(lines[0], "down=tcp") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "192.0.2.1:2006?") || !strings.Contains(lines[0], "net=tcp") {
 		t.Fatalf("incompatible IP family advertised: %v", lines)
 	}
 }
@@ -240,19 +255,19 @@ func TestRenderPublicProducesNowhereLinesAndPhysicalPortalCount(t *testing.T) {
 		t.Fatalf("portalCount = %d, want 1 physical Portal", rendered.PortalCount)
 	}
 	lines := strings.Split(strings.TrimSuffix(rendered.Content, "\n"), "\n")
-	if len(lines) != 8 {
-		t.Fatalf("credential line count = %d, want 8 base + IPv6 variants: %q", len(lines), rendered.Content)
+	if len(lines) != 4 {
+		t.Fatalf("credential line count = %d, want 4 base + IPv6 variants: %q", len(lines), rendered.Content)
 	}
-	if strings.Count(rendered.Content, "mux=1") != 6 {
-		t.Fatalf("mux=1 count is not limited to routes with a TLS carrier: %q", rendered.Content)
+	if strings.Contains(rendered.Content, "mux=") {
+		t.Fatalf("removed mux parameter exported: %q", rendered.Content)
 	}
 	if strings.Contains(rendered.Content, "pool=") {
 		t.Fatalf("legacy pool parameter is still present: %q", rendered.Content)
 	}
 	for _, expected := range []string{
-		"nowhere://key%3A%2F%40@api.example:20001",
-		"nowhere://key%3A%2F%40@[2001:db8::10]:20001",
-		"morph=0",
+		"nowhere://0123456789abcdef0123456789abcdef@api.example:20001",
+		"nowhere://0123456789abcdef0123456789abcdef@[2001:db8::10]:20001",
+		"morph=1",
 		"#SG%20node%2001",
 		"%7C%20v6",
 	} {
@@ -335,7 +350,7 @@ func TestSubscriptionIconUploadPreserveAndReset(t *testing.T) {
 }
 
 func TestPortalRenderingRespectsCarrierIPv6AndALPNPreferences(t *testing.T) {
-	key, network := "secret", "tcp"
+	key, network := "0123456789abcdef0123456789abcdef", "tcp"
 	portal := models.Tunnel{
 		Name: "portal", Type: models.TunnelTypePortal, Status: models.TunnelStatusRunning,
 		ListenHost: "2001:db8::1", ListenPort: "20001", SharedKey: &key, Network: &network,

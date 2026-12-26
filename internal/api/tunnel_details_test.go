@@ -29,8 +29,8 @@ func TestTunnelDetailsUsesExpandedConfigURL(t *testing.T) {
 	if err := database.Create(&endpoint).Error; err != nil {
 		t.Fatalf("create endpoint: %v", err)
 	}
-	commandURL := "portal://runtime@*/tcp:2077"
-	configURL := "portal://*/tcp:2077?tls=1&morph=0&rate=0&etar=0&dial=auto&socks=none&next=none"
+	commandURL := "portal://0123456789abcdef0123456789abcdef@*/tcp:2077"
+	configURL := "portal://*/tcp:2077?tls=1&morph=1&rate=0&etar=0&dial=auto&out=direct"
 	portal := models.Tunnel{
 		Name: "portal", EndpointID: endpoint.ID, Type: models.TunnelTypePortal,
 		Status: models.TunnelStatusRunning, ListenPort: "2077", CommandLine: commandURL,
@@ -62,11 +62,11 @@ func TestTunnelDetailsUsesExpandedConfigURL(t *testing.T) {
 	if response.CommandURL != commandURL || response.ConfigURL != configURL {
 		t.Fatalf("details URLs = command:%q config:%q", response.CommandURL, response.ConfigURL)
 	}
-	if response.Config["network"] != "tcp" || response.Config["sharedKey"] != "runtime" || response.Config["rate"] != "0" || response.Config["mux"] != "0" {
+	if response.Config["network"] != "tcp" || response.Config["sharedKey"] != "0123456789abcdef0123456789abcdef" || response.Config["rate"] != "0" || response.Config["out"] != "direct" {
 		t.Fatalf("details config did not use expanded URL: %#v", response.Config)
 	}
 	if response.Tunnel.Network == nil || *response.Tunnel.Network != "tcp" || response.Tunnel.SharedKey == nil ||
-		*response.Tunnel.SharedKey != "runtime" || response.Tunnel.Rate == nil || *response.Tunnel.Rate != 0 ||
+		*response.Tunnel.SharedKey != "0123456789abcdef0123456789abcdef" || response.Tunnel.Rate == nil || *response.Tunnel.Rate != 0 ||
 		response.Tunnel.ListenPort != "2077" {
 		t.Fatalf("details tunnel did not merge expanded config: %+v", response.Tunnel)
 	}
@@ -77,8 +77,8 @@ func TestTunnelDetailsUsesExpandedConfigURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse Vector URL: %v", err)
 	}
-	if vectorURL.Scheme != "vector" || vectorURL.User == nil || vectorURL.User.Username() != "runtime" || vectorURL.Host != "portal.example" || vectorURL.Path != "/tcp:2077" ||
-		vectorURL.Query().Get("up") != "tcp" || vectorURL.Query().Get("down") != "tcp" || vectorURL.Query().Get("mux") != "0" {
+	if vectorURL.Scheme != "vector" || vectorURL.User == nil || vectorURL.User.Username() != "0123456789abcdef0123456789abcdef" || vectorURL.Host != "portal.example" || vectorURL.Path != "/tcp:2077" ||
+		vectorURL.Query().Get("in") == "" || vectorURL.Query().Has("up") || vectorURL.Query().Has("mux") {
 		t.Fatalf("Vector URL did not use expanded config: %s", response.VectorURL)
 	}
 }

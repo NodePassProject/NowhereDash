@@ -5,6 +5,27 @@ version: 2
 # 在 runner 自带 gcc 时默认走 CGO=1 导致动态链接 glibc。
 
 builds:
+  # The node Agent ships independently, without the dashboard assets.
+  - id: node-agent
+    env:
+      - CGO_ENABLED=0
+    main: ./cmd/agent
+    binary: nowheredash-agent
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+      - arm
+    goarm:
+      - 6
+      - 7
+    flags:
+      - -trimpath
+    ldflags:
+      - -s
+      - -w
+      - -X main.Version={{ .Version }}
   # ==================== Linux 构建 ====================
 
   # Linux AMD64 (x86_64) - 最常用的服务器架构
@@ -116,10 +137,12 @@ builds:
       - -X main.Version={{ .Version }}
 
 archives:
-  - format: tar.gz
+  - id: dashboard
+    ids: [linux-amd64, linux-arm64, linux-armv7, linux-armv6, windows-amd64, windows-386]
+    formats: [tar.gz]
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
     name_template: >-
       {{ .ProjectName }}_
       {{- title .Os }}_
@@ -135,6 +158,22 @@ archives:
     # 确保二进制文件在根目录，其他文件保持相对路径
     wrap_in_directory: false
 
+  - id: agent
+    ids: [node-agent]
+    formats: [tar.gz]
+    name_template: >-
+      nowheredash-agent_Linux_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "arm" }}armv{{ .Arm }}hf
+      {{- else }}{{ .Arch }}{{ end }}
+    files: [LICENSE]
+    wrap_in_directory: false
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+
 release:
   # 自动检测预发布版本 (包含 alpha, beta, rc 等)
   prerelease: auto
@@ -146,15 +185,25 @@ release:
   header: |
     ## NowhereDash {{ .Version }}
 
-    This release updates NowhereDash for Nowhere 2.1.1 and OpenCtrl 2.1.0.
+    This release updates NowhereDash for Nowhere 3.6.2 and OpenCtrl 2.2.1.
 
-    - Migrate legacy `log=event` to `log=info` across tunnel forms, Portal/Vector imports and exports, and node upgrades.
-    - Harden paired OpenCtrl/Nowhere upgrades with version compatibility checks, API key validation, and rollback of binaries, configuration, and state.
-    - Expand regression coverage for IPC-backed SSE metrics and cumulative traffic accounting, including disabled logging, process restarts, and counter resets.
+    - Publish the lightweight Linux Agent separately for x86_64, ARM64, ARMv7 and ARMv6, with SHA-256 checksums.
+    - Add outbound Agent management, supervised Certbot renewal, local deployment mode and existing-runtime reuse.
+    - Manage Portal and Egress together, autofill existing Portal settings, and display a compact multi-exit topology.
+    - Keep visual network orchestration behind the experimental/Beta switch.
+    - Report actual node addresses independently from the loopback management API.
 
-    Telemetry remains independent of operational logs, with 1-second IPC snapshots and 5-second SSE metrics by default.
+    - Update Portal forms, URL parsing, entities, and backups for `out`, `dial4`, `dial6`, strict shared keys, and Morph enabled by default.
+    - Support Morph grade and cipher across forms, persistence, SSE, backups, subscriptions, and Vector exports, defaulting to Core and AES.
+    - Export explicit Morph profiles when enabled and omit grade/cipher when disabled. Upgrade Portal backups to format 6.
+    - Export single-transport Vector and subscription links, with optional trusted certificate pins for Vector imports.
+    - Support TCP-only Portals with TLS Egress and document the Morph TCP Authenticated Prelude upgrade boundary.
+    - Upgrade OpenCtrl and Nowhere directly, with automatic backups, API health checks, and failure rollback.
+    - Verify all four Morph profiles, TCP/QUIC forwarding, multi-destination UDP associations, Egress, SSE synchronization, and cumulative IPC traffic accounting against official binaries.
 
-    **Upgrade note:** Nowhere 2.1 Morph is incompatible with 2.0.x. Upgrade all Morph-enabled clients, peers, and next hops together.
+    Telemetry remains independent of operational logs, with 1-second IPC snapshots and 1-second SSE metrics by default. OpenCtrl forwards raw runtime stdout/stderr.
+
+    **Runtime note:** Nowhere 3.6 uses the UDP Socket Extension and defaults to `grade=core&cipher=aes`. Its UDP format differs from 3.5.x. Installers continue upgrading directly without compatibility gates.
 
   footer: |
 
@@ -162,9 +211,11 @@ release:
     - **Linux x86_64**: `nowheredash_Linux_x86_64.tar.gz`
     - **Linux ARM64**: `nowheredash_Linux_arm64.tar.gz`
     - **Linux ARMv7**: `nowheredash_Linux_armv7hf.tar.gz`
-    - **Linux ARMv6**: `nowheredash_Linux_armv6.tar.gz`
+    - **Linux ARMv6**: `nowheredash_Linux_armv6hf.tar.gz`
     - **Windows 64位**: `nowheredash_Windows_x86_64.zip`
     - **Windows 32位**: `nowheredash_Windows_i386.zip`
+
+    Agent-only downloads: `nowheredash-agent_Linux_<architecture>.tar.gz`. Installers verify `checksums.txt` before extraction.
 
     ### 🐳 Docker Image
     ```bash

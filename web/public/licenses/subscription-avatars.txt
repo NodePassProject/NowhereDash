@@ -1,0 +1,23 @@
+Subscription avatar assets
+
+Twemoji graphics by Twitter, Inc. and other contributors.
+Source: https://github.com/twitter/twemoji
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+The full bundled collection is loaded on demand via @iconify/json.
+PNG conversion is applied by NowhereDash, preserving transparency.
+
+DiceBear Icons: The Bootstrap Authors. MIT license.
+https://www.dicebear.com/styles/icons/
+DiceBear Rings: DiceBear. CC0 1.0.
+https://www.dicebear.com/styles/rings/
+DiceBear generator code: MIT license; see installed packages for notices.
+https://www.dicebear.com/licenses/
+
+DiceBear Glyphs: Matt Houser. CC BY 4.0.
+Remix of Abstract Avatars for All Creative Profile Use:
+https://www.figma.com/community/file/1249154526125777853
+https://creativecommons.org/licenses/by/4.0/
+DiceBear Loops, Shape Grid, Cameo, Gaze, Planets: DiceBear. CC0 1.0.
+https://creativecommons.org/publicdomain/zero/1.0/
+All DiceBear styles are rendered as static PNGs with transparent backgrounds.

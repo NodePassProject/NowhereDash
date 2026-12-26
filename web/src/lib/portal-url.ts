@@ -1,4 +1,5 @@
 export interface PortalEndpointLike {
+  publicHost?: string | null;
   hostname?: string | null;
   url?: string | null;
 }
@@ -15,6 +16,8 @@ export interface PortalTunnelLike {
   tcpFamily?: string | null;
   udpFamily?: string | null;
   morph?: string | null;
+  grade?: string | null;
+  cipher?: string | null;
   sharedKey?: string | null;
   network?: string | null;
   tlsMode?: string | null;
@@ -23,6 +26,9 @@ export interface PortalTunnelLike {
   rate?: string | number | null;
   etar?: string | number | null;
   dial?: string | null;
+  dial4?: string | null;
+  dial6?: string | null;
+  out?: string | null;
   socks?: string | null;
   next?: string | null;
   up?: string | null;
@@ -45,14 +51,13 @@ export interface ServiceEndpoint {
 const WILDCARD_HOSTS = new Set(["", "0.0.0.0", "::", "[::]", "*"]);
 const QUERY_DEFAULTS = {
   tls: "1",
-  morph: "0",
+  morph: "1",
+  grade: "core",
+  cipher: "aes",
   rate: "0",
   etar: "0",
-  dial: "auto",
-  socks: "none",
-  next: "none",
+  out: "direct",
 };
-const NEXT_KEYS = new Set(["up", "down", "mux", "sni", "pin"]);
 const normalizeHost = (host: string) => {
   if (host.startsWith("[") && host.endsWith("]")) {
     try {
@@ -196,7 +201,7 @@ export const validateSocksEndpoint = (
   value: string,
   allowEmptyHost = false,
 ) => {
-  if (!value || value === "none") return;
+  if (!value || value === "none") throw new Error("SOCKS requires HOST:PORT");
   if (/[&?#\s]/.test(value))
     throw new Error("Reserved SOCKS characters must be percent-encoded");
   const parts = value.split("@");
@@ -266,15 +271,23 @@ const portalQuery = (parsed: URL) => {
 
       values.set(
         key,
-        (key === "next" || key === "socks") && value !== "none"
+        key === "out" && value !== "direct" && value !== "egress"
           ? rawValue
           : value,
       );
     }
   };
 
-  read(new Set([...Object.keys(QUERY_DEFAULTS), "crt", "key", "log"]));
-  if (values.has("next") && values.get("next") !== "none") read(NEXT_KEYS);
+  read(
+    new Set([
+      ...Object.keys(QUERY_DEFAULTS),
+      "crt",
+      "key",
+      "dial",
+      "dial4",
+      "dial6",
+    ]),
+  );
 
   return values;
 };
@@ -290,7 +303,7 @@ const encodeNativeQuery = (query: URLSearchParams) =>
     query,
     ([key, value]) =>
       `${encodeComponent(key)}=${
-        key === "next" || key === "socks" ? value : encodeComponent(value)
+        key === "out" || key === "in" ? value : encodeComponent(value)
       }`,
   ).join("&");
 
@@ -300,6 +313,32 @@ const portalUrlFromCommand = (command?: string | null) => {
   return /^portal:\/\//i.test(value)
     ? value
     : (value.match(/portal:\/\/[^\s"']+/i)?.[0] ?? "");
+};
+
+const hasLegacyRouting = (raw: string) => {
+  const seen = new Set<string>();
+
+  for (const pair of (raw.split("?")[1] ?? "").split("&")) {
+    const separator = pair.indexOf("=");
+
+    try {
+      const key = decodeURIComponent(
+        separator < 0 ? pair : pair.slice(0, separator),
+      );
+
+      if ((key !== "next" && key !== "socks") || seen.has(key)) continue;
+      seen.add(key);
+      if (
+        decodeURIComponent(separator < 0 ? "" : pair.slice(separator + 1)) !==
+        "none"
+      )
+        return true;
+    } catch {
+      return true;
+    }
+  }
+
+  return false;
 };
 
 const parsePortalUrl = (raw: string) => {
@@ -326,42 +365,38 @@ const comparablePortalQuery = (parsed: URL) => {
     ]),
   );
 
-  if (values.get("socks") !== "none") {
-    const endpoint = decodeURIComponent(
-      withoutCredential(values.get("socks")!),
-    );
+  if (values.get("out") !== "direct" && values.get("out") !== "egress") {
+    const endpoint = decodeURIComponent(withoutCredential(values.get("out")!));
 
-    validateSocksEndpoint(values.get("socks")!);
+    validateSocksEndpoint(values.get("out")!);
     values.set(
-      "socks",
+      "out",
       formatServiceEndpoint(
         parseServiceUrl(`socks://${endpoint}`, false).endpoint,
       ),
     );
   }
-  if (values.get("next") !== "none") {
-    const { endpoint } = parseServiceUrl(
-      `vector://${withoutCredential(values.get("next")!)}`,
-      false,
-    );
-    const carrier = endpoint.tcpPort ? "tcp" : "udp";
+  if (values.get("out") !== "egress") {
+    const keys =
+      query.has("dial4") || query.has("dial6") ? ["dial4", "dial6"] : ["dial"];
 
-    values.set("next", formatServiceEndpoint(endpoint));
-    for (const [key, fallback] of Object.entries({
-      up: carrier,
-      down: carrier,
-      mux: "0",
-      sni: "none",
-      pin: "none",
-    }))
-      values.set(key, query.get(key) || fallback);
-    if (values.get("up") === "udp" && values.get("down") === "udp")
-      values.set("mux", "0");
+    for (const key of keys) {
+      const value = query.get(key) ?? "auto";
+
+      values.set(
+        key,
+        value.includes(":") ? normalizeHost(`[${value}]`) : value,
+      );
+    }
   }
   for (const key of ["rate", "etar"])
     values.set(key, String(Number(values.get(key))));
   if (values.get("dial")?.includes(":"))
     values.set("dial", normalizeHost(`[${values.get("dial")}]`));
+  if (values.get("morph") === "0") {
+    values.delete("grade");
+    values.delete("cipher");
+  }
 
   return values;
 };
@@ -458,32 +493,65 @@ export const portalListenerAddresses = (tunnel: PortalTunnelLike) => {
 export const normalizePortalLogLevel = (level?: string | null) =>
   !level || level === "event" ? "info" : level;
 
-const migratePortalLogUrl = (raw: string) => {
-  const queryStart = raw.indexOf("?");
+export const validSharedKey = (key: string) => /^[a-f0-9]{32}$/.test(key);
 
-  if (queryStart < 0) return raw;
-  let seenLog = false;
-  const query = raw
-    .slice(queryStart + 1)
-    .split("&")
-    .map((pair) => {
-      const separator = pair.indexOf("=");
-      const key = separator < 0 ? pair : pair.slice(0, separator);
+export const validatePortalDial = (dial: string, family?: "4" | "6") => {
+  if (!dial || dial === "auto") return;
+  const ipv4 =
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(dial) &&
+    dial.split(".").every((part) => Number(part) <= 255);
+  let ipv6 = "";
 
-      try {
-        if (seenLog || decodeURIComponent(key) !== "log") return pair;
-        seenLog = true;
-        if (decodeURIComponent(pair.slice(separator + 1)) === "event")
-          return `${key}=info`;
-      } catch {
-        // Keep malformed input unchanged for the normal URL validation path.
-      }
+  if (dial.includes(":") && !/[\s%[\]]/.test(dial)) {
+    try {
+      ipv6 = new URL(`http://[${dial}]`).hostname.slice(1, -1);
+    } catch {
+      /* Invalid IP. */
+    }
+  }
+  if (
+    (!ipv4 && !ipv6) ||
+    (family === "4" && !ipv4) ||
+    (family === "6" && (!ipv6 || ipv6.startsWith("::ffff:")))
+  )
+    throw new Error(
+      `dial${family ?? ""} requires auto or a matching IP literal`,
+    );
+};
 
-      return pair;
-    })
-    .join("&");
+export const validatePortalRouting = (tunnel: PortalTunnelLike) => {
+  if (!["0", "1"].includes(tunnel.morph ?? "1"))
+    throw new Error("morph must be 0 or 1");
+  if (!["core", "full"].includes(tunnel.grade ?? "core"))
+    throw new Error("grade must be core or full");
+  if (!["aes", "chacha"].includes(tunnel.cipher ?? "aes"))
+    throw new Error("cipher must be aes or chacha");
+  if (!validSharedKey(tunnel.sharedKey ?? ""))
+    throw new Error(
+      "Nowhere 3 requires a 32-character lowercase hexadecimal shared key",
+    );
+  const out = tunnel.out || "direct";
 
-  return raw.slice(0, queryStart + 1) + query;
+  if (out === "none")
+    throw new Error("out requires direct, egress, or a SOCKS endpoint");
+  if (out === "egress") {
+    if (tunnel.dial || tunnel.dial4 || tunnel.dial6)
+      throw new Error("Egress conflicts with explicit dial settings");
+  } else {
+    if (out !== "direct") validateSocksEndpoint(out);
+    if (tunnel.dial && (tunnel.dial4 || tunnel.dial6))
+      throw new Error("dial and dial4/dial6 are mutually exclusive");
+    validatePortalDial(tunnel.dial || "auto");
+    validatePortalDial(tunnel.dial4 || "auto", "4");
+    validatePortalDial(tunnel.dial6 || "auto", "6");
+  }
+  if (
+    (tunnel.next && tunnel.next !== "none") ||
+    (tunnel.socks && tunnel.socks !== "none")
+  )
+    throw new Error(
+      "Migrate legacy next/socks routing to out before exporting",
+    );
 };
 
 export const buildPortalUrl = (tunnel: PortalTunnelLike) => {
@@ -491,73 +559,71 @@ export const buildPortalUrl = (tunnel: PortalTunnelLike) => {
     portalUrlFromCommand(tunnel.commandURL) ||
     portalUrlFromCommand(tunnel.commandLine);
 
-  if (existing) return migratePortalLogUrl(existing);
+  if (existing) {
+    const parsed = parsePortalUrl(existing);
+
+    if (
+      !parsed ||
+      !validSharedKey(decodeURIComponent(parsed.parsed.username)) ||
+      hasLegacyRouting(existing)
+    )
+      return "";
+    try {
+      const query = portalQuery(parsed.parsed);
+      validatePortalRouting({
+        sharedKey: decodeURIComponent(parsed.parsed.username),
+        morph: query.get("morph"),
+        grade: query.get("grade"),
+        cipher: query.get("cipher"),
+      });
+    } catch {
+      return "";
+    }
+
+    return existing;
+  }
   if (!tunnel.sharedKey) return "";
   const endpoint = portalServiceEndpoint(tunnel);
 
   try {
     validateServiceEndpoint(endpoint);
+    validatePortalRouting(tunnel);
   } catch {
     return "";
   }
   const query = new URLSearchParams({
     tls: tunnel.tlsMode || "1",
-    morph: tunnel.morph || "0",
+    morph: tunnel.morph || "1",
+    out: tunnel.out || "direct",
   });
 
-  for (const key of [
-    "rate",
-    "etar",
-    "dial",
-    "socks",
-    "next",
-    "up",
-    "down",
-    "mux",
-    "sni",
-    "pin",
-  ] as const) {
+  if (query.get("morph") !== "0") {
+    query.set("grade", tunnel.grade || "core");
+    query.set("cipher", tunnel.cipher || "aes");
+  }
+
+  for (const key of ["rate", "etar"] as const) {
     if (tunnel[key] != null && tunnel[key] !== "")
       query.set(key, String(tunnel[key]));
   }
-  const next = tunnel.next && tunnel.next !== "none" ? tunnel.next : "none";
-
-  query.set("next", next);
-  if (next === "none") {
-    for (const key of NEXT_KEYS) query.delete(key);
-  } else {
-    try {
-      const endpoint = parseNextEndpoint(next);
-      const carrier = endpoint.tcpPort ? "tcp" : "udp";
-
-      query.set("up", tunnel.up || carrier);
-      query.set("down", tunnel.down || carrier);
-      query.set(
-        "mux",
-        query.get("up") === "udp" && query.get("down") === "udp"
-          ? "0"
-          : tunnel.mux || "0",
-      );
-    } catch {
-      return "";
-    }
-  }
-  try {
-    validateSocksEndpoint(tunnel.socks || "none");
-  } catch {
-    return "";
+  if (query.get("out") !== "egress") {
+    if (tunnel.dial4 || tunnel.dial6) {
+      query.set("dial4", tunnel.dial4 || "auto");
+      query.set("dial6", tunnel.dial6 || "auto");
+    } else query.set("dial", tunnel.dial || "auto");
   }
   if (tunnel.tlsMode === "2") {
     query.set("crt", tunnel.certPath || "");
     query.set("key", tunnel.keyPath || "");
   }
-  query.set("log", normalizePortalLogLevel(tunnel.logLevel));
 
   return `portal://${encodeComponent(tunnel.sharedKey)}@${formatServiceEndpoint(endpoint)}?${encodeNativeQuery(query)}`;
 };
 
 const endpointHostname = (endpoint?: PortalEndpointLike | string | null) => {
   if (!endpoint || typeof endpoint === "string") return "";
+  if (endpoint.publicHost && !WILDCARD_HOSTS.has(endpoint.publicHost))
+    return endpoint.publicHost.trim();
   if (endpoint.hostname && !WILDCARD_HOSTS.has(endpoint.hostname))
     return endpoint.hostname.trim();
   try {
@@ -576,15 +642,30 @@ export const deriveVectorUrl = (
     portalUrlFromCommand(tunnel.commandURL) ||
     portalUrlFromCommand(tunnel.commandLine);
   const fromCommand = parsePortalUrl(commandURL);
+
+  if (
+    hasLegacyRouting(commandURL) ||
+    (tunnel.next && tunnel.next !== "none") ||
+    (tunnel.socks && tunnel.socks !== "none")
+  )
+    return null;
   const fromUrl = parsePortalUrl(portalUrlFromTunnel(tunnel));
   const service = portalServiceEndpoint(tunnel);
   const sharedKey = fromCommand?.parsed.username
     ? decodeURIComponent(fromCommand.parsed.username)
     : tunnel.sharedKey;
 
-  if (!sharedKey) return null;
+  if (!sharedKey || !validSharedKey(sharedKey)) return null;
   if (WILDCARD_HOSTS.has(service.host))
     service.host = normalizeHost(endpointHostname(endpoint ?? tunnel.endpoint));
+  if (service.tcpPort) {
+    try {
+      validateServiceEndpoint({ ...service, udpPort: "" }, false);
+      service.udpPort = "";
+    } catch {
+      service.tcpPort = "";
+    }
+  }
   try {
     validateServiceEndpoint(service, false);
     validateSocksEndpoint(socks, true);
@@ -595,28 +676,35 @@ export const deriveVectorUrl = (
 
   try {
     sourceQuery = fromUrl ? portalQuery(fromUrl.parsed) : new Map();
+    validatePortalRouting({
+      sharedKey,
+      morph: fromUrl ? sourceQuery.get("morph") : tunnel.morph,
+      grade: fromUrl ? sourceQuery.get("grade") : tunnel.grade,
+      cipher: fromUrl ? sourceQuery.get("cipher") : tunnel.cipher,
+    });
   } catch {
     return null;
   }
-  const sourceValue = (key: "morph" | "rate" | "etar") =>
-    fromUrl ? (sourceQuery.get(key) ?? "0") : String(tunnel[key] ?? "0");
-  const carrier = service.tcpPort ? "tcp" : "udp";
+  const sourceValue = (key: "morph" | "grade" | "cipher" | "rate" | "etar") =>
+    fromUrl
+      ? (sourceQuery.get(key) ??
+        { morph: "1", grade: "core", cipher: "aes", rate: "0", etar: "0" }[key])
+      : String(
+          tunnel[key] ??
+            { morph: "1", grade: "core", cipher: "aes", rate: "0", etar: "0" }[
+              key
+            ],
+        );
   const query = new URLSearchParams({
-    up: carrier,
-    down: carrier,
-    mux: "0",
-    sni: "none",
-    pin: "none",
     morph: sourceValue("morph"),
     rate: sourceValue("rate"),
     etar: sourceValue("etar"),
-    socks,
-    log: normalizePortalLogLevel(
-      fromCommand
-        ? portalQuery(fromCommand.parsed).get("log")
-        : tunnel.logLevel,
-    ),
+    in: socks,
   });
+  if (query.get("morph") !== "0") {
+    query.set("grade", sourceValue("grade"));
+    query.set("cipher", sourceValue("cipher"));
+  }
 
   return `vector://${encodeComponent(sharedKey)}@${formatServiceEndpoint(service)}?${encodeNativeQuery(query)}`;
 };

@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     outDir: "../cmd/server/dist",
+    emptyOutDir: true,
   },
   server: {
     host: true,

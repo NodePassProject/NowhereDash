@@ -4,9 +4,12 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"NowhereDash/internal/agent"
 	"NowhereDash/internal/models"
 
 	"github.com/go-resty/resty/v2"
@@ -16,6 +19,7 @@ import (
 func createRestyClient() *resty.Client {
 	client := resty.New().
 		SetTimeout(15 * time.Second).
+		SetTransport(agent.Transport(http.DefaultTransport.(*http.Transport))).
 		SetTLSClientConfig(&tls.Config{InsecureSkipVerify: true})
 
 	// 明确禁用所有代理设置
@@ -27,6 +31,11 @@ func createRestyClient() *resty.Client {
 
 // request 执行 HTTP 请求的通用方法，使用 Resty 客户端
 func request(method, url, apiKey string, body interface{}, dest interface{}) error {
+	if payload, ok := body.(map[string]string); ok && payload["url"] != "" {
+		if err := validateAgentPortal(url, payload["url"]); err != nil {
+			return err
+		}
+	}
 	client := createRestyClient()
 	req := client.R().
 		SetHeader("X-API-Key", apiKey)
@@ -69,6 +78,14 @@ func request(method, url, apiKey string, body interface{}, dest interface{}) err
 	}
 
 	return nil
+}
+
+func validateAgentPortal(baseURL, command string) error {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return err
+	}
+	return agent.ValidatePortalCommand(u.Hostname(), command)
 }
 
 // GetInstances 获取所有隧道实例列表

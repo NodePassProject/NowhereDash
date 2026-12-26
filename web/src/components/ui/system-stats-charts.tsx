@@ -690,6 +690,7 @@ export default function SystemStatsCharts({
   }, [shouldConnect, endpointId, endpointOS]);
 
   const { latestData, isConnected } = useSystemMonitorWS(wsEndpointId, {
+    autoReconnect: true,
     onConnected: () => {
       // 清空历史数据，重新开始
       setDataHistory([]);

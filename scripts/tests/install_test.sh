@@ -9,12 +9,6 @@ assert_equal() {
     [[ "$1" == "$2" ]] || { printf 'Assertion failed: %s != %s\n' "$1" "$2" >&2; exit 1; }
 }
 
-validate_node_versions v2.1.0 v2.1.1
-validate_node_versions v2.1.0 v2.0.1
-validate_node_versions v2.0.1 v2.0.0
-if (validate_node_versions v2.0.1 v2.1.1) >/dev/null 2>&1; then exit 1; fi
-if (validate_node_versions v2.1.0 v2.0.0) >/dev/null 2>&1; then exit 1; fi
-
 raw='portal://key%40secret@*/tcp4:2000?next=up%40key@origin/udp6:2017&%6Cog=%65vent&log=debug&unknown=a+b%2Bc'
 assert_equal "$(migrate_node_log_url "$raw")" "${raw/\%65vent/info}"
 raw='vector://key@host:2000?log=none&log=event'

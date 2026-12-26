@@ -7,7 +7,6 @@ import (
 	"NowhereDash/internal/sse"
 	"NowhereDash/internal/tunnel"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -40,6 +39,7 @@ func SetupTunnelRoutes(rg *gin.RouterGroup, tunnelService *tunnel.Service, sseMa
 	rg.GET("/tunnels/:id", handler.HandleGetTunnel)
 	rg.GET("/tunnels/:id/details", handler.HandleGetTunnelDetails)
 	rg.PUT("/tunnels/:id", handler.HandleUpdateTunnel)
+	rg.POST("/tunnels/:id/egress-outlet", handler.HandleEnableEgressOutlet)
 	rg.PATCH("/tunnels/:id", handler.HandlePatchTunnel)
 	rg.DELETE("/tunnels/:id", handler.HandleDeleteTunnel)
 	rg.PATCH("/tunnels/:id/status", handler.HandleControlTunnel)
@@ -91,7 +91,7 @@ func (h *TunnelHandler) HandleCreateTunnel(c *gin.Context) {
 
 func (h *TunnelHandler) HandleCreateTunnelByURL(c *gin.Context) {
 	var request struct {
-		EndpointID int64  `json:"endpointId" binding:"required"`
+		EndpointID int64  `json:"endpointId"`
 		URL        string `json:"url" binding:"required"`
 		Name       string `json:"name"`
 	}
@@ -137,12 +137,7 @@ func (h *TunnelHandler) HandleGetTunnelDetails(c *gin.Context) {
 		errorResponse(c, http.StatusNotFound, err)
 		return
 	}
-	portalHost := result.Endpoint.Hostname
-	if portalHost == "" {
-		if endpointURL, parseErr := url.Parse(result.Endpoint.URL); parseErr == nil {
-			portalHost = endpointURL.Hostname()
-		}
-	}
+	portalHost := result.Endpoint.BusinessHost()
 	configURL := nowhere.MatchingPortalConfigURL(result.CommandLine, result.ConfigLine)
 	effectiveTunnel := result
 	nowhere.ApplyInstanceConfig(&effectiveTunnel, nowhere.InstanceResult{
@@ -160,6 +155,20 @@ func (h *TunnelHandler) HandleGetTunnelDetails(c *gin.Context) {
 		"portalHost": portalHost,
 		"vectorUrl":  vectorURL,
 	})
+}
+
+func (h *TunnelHandler) HandleEnableEgressOutlet(c *gin.Context) {
+	id, err := tunnel.ParseID(c.Param("id"))
+	if err != nil {
+		errorResponse(c, http.StatusBadRequest, err)
+		return
+	}
+	updated, err := h.tunnelService.EnableEgressOutlet(id)
+	if err != nil {
+		errorResponse(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, tunnel.TunnelResponse{Success: true, Tunnel: updated})
 }
 
 func (h *TunnelHandler) HandleUpdateTunnel(c *gin.Context) {

@@ -6,9 +6,17 @@ import (
 
 // Endpoint 端点表 - GORM模型
 type Endpoint struct {
+	IsLocal               bool           `json:"isLocal" gorm:"not null;default:false"`
+	ConnectionMode        string         `json:"connectionMode" gorm:"not null;default:'direct'"`
+	AgentID               string         `json:"agentId,omitempty" gorm:"type:text;index"`
+	AgentTokenHash        string         `json:"-" gorm:"type:text"`
+	CertificateProvider   string         `json:"certificateProvider" gorm:"not null;default:'manual'"`
+	CertificateDomain     string         `json:"certificateDomain,omitempty" gorm:"type:text"`
+	ACMEEmail             string         `json:"acmeEmail,omitempty" gorm:"type:text"`
 	ID                    int64          `json:"id" gorm:"primaryKey;autoIncrement;column:id"`
 	Name                  string         `json:"name" gorm:"type:text;uniqueIndex;not null;column:name"`
 	URL                   string         `json:"url" gorm:"type:text;uniqueIndex;not null;column:url"`
+	PublicHost            string         `json:"publicHost" gorm:"type:text;column:public_host;default:''"`
 	Hostname              string         `json:"hostname" gorm:"type:text;column:hostname"`
 	APIPath               string         `json:"apiPath" gorm:"type:text;not null;column:api_path"`
 	APIKey                string         `json:"apiKey" gorm:"type:text;not null;column:api_key"`
@@ -72,6 +80,8 @@ type Tunnel struct {
 	TCPFamily   string       `json:"tcpFamily" gorm:"type:text;column:tcp_family"`
 	UDPFamily   string       `json:"udpFamily" gorm:"type:text;column:udp_family"`
 	Morph       *string      `json:"morph,omitempty" gorm:"type:text;column:morph"`
+	Grade       *string      `json:"grade,omitempty" gorm:"type:text;column:grade"`
+	Cipher      *string      `json:"cipher,omitempty" gorm:"type:text;column:cipher"`
 	TLSMode     TLSMode      `json:"tlsMode" gorm:"type:text;column:tls_mode"`
 	CertPath    *string      `json:"certPath,omitempty" gorm:"type:text;column:cert_path"`
 	KeyPath     *string      `json:"keyPath,omitempty" gorm:"type:text;column:key_path"`
@@ -106,6 +116,9 @@ type Tunnel struct {
 	ALPN    *string `json:"alpn,omitempty" gorm:"type:text;column:alpn"`
 	Etar    *int64  `json:"etar,omitempty" gorm:"type:int;column:etar"`
 	Dial    *string `json:"dial,omitempty" gorm:"type:text;column:dial"`
+	Dial4   *string `json:"dial4,omitempty" gorm:"type:text;column:dial4"`
+	Dial6   *string `json:"dial6,omitempty" gorm:"type:text;column:dial6"`
+	Out     *string `json:"out,omitempty" gorm:"type:text;column:out"`
 	Socks   *string `json:"socks,omitempty" gorm:"type:text;column:socks"`
 	Next    *string `json:"next,omitempty" gorm:"type:text;column:next"`
 	Up      *string `json:"up,omitempty" gorm:"type:text;column:up"`

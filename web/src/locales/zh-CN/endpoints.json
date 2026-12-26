@@ -238,6 +238,7 @@
     "importFailedDesc": "无法识别配置格式,请检查内容是否正确",
     "fetchFailed": "错误",
     "fetchFailedDesc": "获取节点列表失败",
+    "fetchTimeout": "节点列表请求超时，请检查面板后端及数据库连接后重试。",
     "deleteSuccess": "成功",
     "deleteSuccessDesc": "删除成功",
     "deleteFailed": "错误",

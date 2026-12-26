@@ -1,11 +1,14 @@
 package endpoint
 
 import (
+	"NowhereDash/internal/agent"
 	"NowhereDash/internal/db/dialect"
 	"NowhereDash/internal/endpointtraffic"
+	"NowhereDash/internal/management"
 	"NowhereDash/internal/models"
 	"NowhereDash/internal/nowhere"
 	"NowhereDash/internal/subscription"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -47,12 +50,17 @@ func (s *Service) EndpointNameExists(name string) (bool, error) {
 
 // GetEndpoints 获取所有端点列表
 func (s *Service) GetEndpoints() ([]EndpointWithStats, error) {
-	if err := endpointtraffic.SyncAll(s.db, time.Now()); err != nil {
+	return s.GetEndpointsContext(context.Background())
+}
+
+func (s *Service) GetEndpointsContext(ctx context.Context) ([]EndpointWithStats, error) {
+	database := s.db.WithContext(ctx)
+	if err := endpointtraffic.SyncAll(database, time.Now()); err != nil {
 		return nil, err
 	}
 	var endpoints []EndpointWithStats
 
-	err := s.db.Table("endpoints e").
+	err := database.Table("endpoints e").
 		Order("e.created_at DESC").
 		Scan(&endpoints).Error
 
@@ -133,6 +141,29 @@ func extractHostFromString(input string) string {
 
 // CreateEndpoint 创建新端点
 func (s *Service) CreateEndpoint(req CreateEndpointRequest) (*Endpoint, error) {
+	if management.Mode() == "local" {
+		return nil, errors.New("local mode automatically manages its local endpoint")
+	}
+	if req.ConnectionMode == "" {
+		req.ConnectionMode = "direct"
+	}
+	if req.ConnectionMode != "direct" && req.ConnectionMode != "agent" {
+		return nil, errors.New("invalid endpoint connection mode")
+	}
+	if err := req.Certificate.Validate(); err != nil {
+		return nil, err
+	}
+	if req.Certificate.Provider == "certbot" && req.ConnectionMode != "agent" {
+		return nil, errors.New("Certbot requires Agent mode")
+	}
+	if req.ConnectionMode == "agent" {
+		if req.AgentID == "" || req.AgentTokenHash == "" {
+			return nil, errors.New("Agent endpoints must use a generated installation command")
+		}
+		req.URL = "http://" + req.AgentID + agent.HostSuffix
+	} else if parsed, err := url.Parse(req.URL); err == nil && strings.HasSuffix(parsed.Hostname(), agent.HostSuffix) {
+		return nil, errors.New("reserved Agent host")
+	}
 	if req.Billing != nil {
 		if err := req.Billing.Validate(); err != nil {
 			return nil, err
@@ -165,15 +196,30 @@ func (s *Service) CreateEndpoint(req CreateEndpointRequest) (*Endpoint, error) {
 		hostname = ExtractHostFromURL(req.URL)
 	}
 
+	if req.PublicHost != "" && !models.ValidAdvertisedHost(req.PublicHost) {
+		return nil, errors.New("invalid node public host")
+	}
+	if req.PublicHost == "" {
+		probe := models.Endpoint{URL: req.URL, Hostname: hostname}
+		req.PublicHost = probe.BusinessHost()
+	}
+
 	// 创建新端点
 	endpoint := &models.Endpoint{
-		Name:      req.Name,
-		URL:       req.URL,
-		Hostname:  hostname, // 使用指定的或提取的IP地址
-		APIPath:   req.APIPath,
-		APIKey:    req.APIKey,
-		Status:    StatusOffline,
-		LastCheck: time.Now(),
+		ConnectionMode:      req.ConnectionMode,
+		AgentID:             req.AgentID,
+		AgentTokenHash:      req.AgentTokenHash,
+		CertificateProvider: req.Certificate.Provider,
+		CertificateDomain:   req.Certificate.Domain,
+		ACMEEmail:           req.Certificate.Email,
+		Name:                req.Name,
+		URL:                 req.URL,
+		PublicHost:          req.PublicHost,
+		Hostname:            hostname, // 使用指定的或提取的IP地址
+		APIPath:             req.APIPath,
+		APIKey:              req.APIKey,
+		Status:              StatusOffline,
+		LastCheck:           time.Now(),
 	}
 
 	if req.Billing != nil {
@@ -225,6 +271,22 @@ func (s *Service) UpdateEndpoint(req UpdateEndpointRequest) (*Endpoint, error) {
 		}
 		return nil, err
 	}
+	if req.URL != "" {
+		parsed, _ := url.Parse(req.URL)
+		if endpoint.ConnectionMode == "agent" && req.URL != endpoint.URL {
+			return nil, errors.New("Agent endpoint address is managed by its registration")
+		}
+		if endpoint.ConnectionMode != "agent" && parsed != nil && strings.HasSuffix(parsed.Hostname(), agent.HostSuffix) {
+			return nil, errors.New("reserved Agent host")
+		}
+	}
+	if (endpoint.ConnectionMode == "agent" || endpoint.IsLocal) && ((req.APIKey != "" && req.APIKey != endpoint.APIKey) || (req.APIPath != "" && req.APIPath != endpoint.APIPath) || (endpoint.IsLocal && req.URL != "" && req.URL != endpoint.URL)) {
+		return nil, errors.New("Agent local API credentials and prefix are managed on the node")
+	}
+
+	if req.PublicHost != "" && !models.ValidAdvertisedHost(req.PublicHost) {
+		return nil, errors.New("invalid node public host")
+	}
 
 	switch req.Action {
 	case "rename":
@@ -260,6 +322,9 @@ func (s *Service) UpdateEndpoint(req UpdateEndpointRequest) (*Endpoint, error) {
 
 		// 准备更新数据
 		updates := make(map[string]interface{})
+		if req.PublicHost != "" {
+			updates["public_host"] = req.PublicHost
+		}
 		if req.Name != "" {
 			updates["name"] = req.Name
 		}
@@ -303,6 +368,9 @@ func (s *Service) UpdateEndpoint(req UpdateEndpointRequest) (*Endpoint, error) {
 	case "updateConfig":
 		// 修改配置：更新名称、URL、API路径、Hostname、可选的API密钥
 		updates := make(map[string]interface{})
+		if req.PublicHost != "" {
+			updates["public_host"] = req.PublicHost
+		}
 		needUpdateCache := false
 
 		if req.Name != "" {
@@ -399,6 +467,9 @@ func (s *Service) UpdateEndpoint(req UpdateEndpointRequest) (*Endpoint, error) {
 
 // DeleteEndpoint 删除端点
 func (s *Service) DeleteEndpoint(id int64) error {
+	if management.Mode() == "local" {
+		return errors.New("the local endpoint is managed by deployment configuration and cannot be deleted")
+	}
 	var tunnelIDs []int64
 	if err := s.db.Model(&models.Tunnel{}).Where("endpoint_id = ?", id).Pluck("id", &tunnelIDs).Error; err != nil {
 		return err
@@ -523,6 +594,8 @@ func (s *Service) GetEndpointByID(id int64) (*Endpoint, error) {
 
 // SimpleEndpoint 简化端点信息结构
 type SimpleEndpoint struct {
+	Hostname    string         `json:"hostname"`
+	PublicHost  string         `json:"publicHost"`
 	ID          int64          `json:"id"`
 	Name        string         `json:"name"`
 	URL         string         `json:"url"`
@@ -539,7 +612,7 @@ type SimpleEndpoint struct {
 // GetSimpleEndpoints 获取简化端点列表，可排除 FAIL
 func (s *Service) GetSimpleEndpoints(excludeFail bool) ([]SimpleEndpoint, error) {
 	query := s.db.Table("endpoints e").
-		Select("e.id, e.name, e.hostname as url, e.api_path, e.status, e.tunnel_count, e.tls, e.log, e.crt, e.key_path, e.uptime")
+		Select("e.id, e.name, e.hostname, e.public_host, e.hostname as url, e.api_path, e.status, e.tunnel_count, e.tls, e.log, e.crt, e.key_path, e.uptime")
 
 	if excludeFail {
 		query = query.Where("e.status NOT IN ('FAIL', 'DISCONNECT')")

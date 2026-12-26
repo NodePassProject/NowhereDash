@@ -35,20 +35,15 @@ func portalQuery(parsed *url.URL) (url.Values, error) {
 			if err != nil {
 				return err
 			}
-			if (key == "next" || key == "socks") && value != "none" {
+			if key == "out" && value != "direct" && value != "egress" {
 				value = rawValue
 			}
 			values.Set(key, value)
 		}
 		return nil
 	}
-	if err := read([]string{"tls", "crt", "key", "morph", "rate", "etar", "dial", "socks", "next", "log"}); err != nil {
+	if err := read([]string{"tls", "crt", "key", "morph", "grade", "cipher", "rate", "etar", "dial", "dial4", "dial6", "out"}); err != nil {
 		return values, err
-	}
-	if next := values.Get("next"); next != "" && next != "none" {
-		if err := read([]string{"up", "down", "mux", "sni", "pin"}); err != nil {
-			return values, err
-		}
 	}
 	return values, nil
 }
@@ -62,7 +57,7 @@ func encodeNativeQuery(values url.Values) string {
 	pairs := make([]string, 0, len(keys))
 	for _, key := range keys {
 		value := values.Get(key)
-		if key != "next" && key != "socks" {
+		if key != "out" && key != "in" {
 			value = strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
 		}
 		pairs = append(pairs, url.QueryEscape(key)+"="+value)

@@ -3,7 +3,6 @@ name: Docker CI (beta)
 on:
   push:
     tags: [ 'v*.*.*-beta*' ]
-    branches: [ '*-beta*' ]
 
 jobs:
   build-and-push:

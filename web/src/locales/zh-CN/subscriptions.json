@@ -30,8 +30,8 @@
     "actions": "操作",
     "expiresAt": "到期时间",
     "trafficLimit": "流量上限",
-    "expandCarrierCombos": "展开所有可用传输组合",
-    "upCarrier": "上行传输",
+    "expandCarrierCombos": "同时包含 TCP 和 QUIC",
+    "upCarrier": "传输协议",
     "downCarrier": "下行传输"
   },
   "values": {
@@ -158,7 +158,7 @@
     "title": "订阅与导入",
     "vectorTitle": "导入节点",
     "outputPreferences": "输出配置",
-    "outputPreferencesHint": "展开组合时，mix 隧道会输出 TCP/UDP 的所有有效组合。保存后当前订阅地址立即生效。",
+    "outputPreferencesHint": "每条链接使用一种传输协议，同时包含时分别输出 TCP 和 QUIC 链接。保存后当前订阅地址立即生效。",
     "savePreferences": "保存配置",
     "preferencesSaved": "输出配置已更新",
     "appDescription": "官方推荐客户端",
@@ -187,6 +187,16 @@
     },
     "vectorToast": {
       "copied": "Vector 地址已复制"
+    },
+    "clients": {
+      "label": "选择客户端",
+      "v2raynHint": "需要使用支持 Nowhere 的 v2rayN 专用版本。单节点请复制链接后从剪贴板导入。",
+      "shadowrocketHint": "使用 Shadowrocket 订阅格式；实际可用协议取决于客户端版本。",
+      "description": "链接与二维码导入",
+      "qrLead": "使用 {{client}} 导入",
+      "qrHint": "在 {{client}} 中扫描二维码，或复制链接手动导入。",
+      "stepOne": "打开 {{client}}",
+      "action": "导入 {{client}}"
     }
   },
   "confirm": {
@@ -209,6 +219,49 @@
       "title": "删除订阅",
       "message": "删除“{{name}}”后，其公开订阅 URL 将永久失效。关联的隧道不会被删除。",
       "confirm": "确认删除"
+    }
+  },
+  "avatar": {
+    "title": "选择订阅图标",
+    "choose": "选择图标",
+    "default": "默认",
+    "emoji": "Emoji",
+    "fun": "趣味",
+    "upload": "上传",
+    "style": "头像风格",
+    "icons": "图标",
+    "rings": "圆环",
+    "shuffle": "换一批",
+    "apply": "使用此图标",
+    "search": "搜索英文名称或粘贴 Emoji",
+    "category": "Emoji 分类",
+    "all": "全部",
+    "loading": "正在加载 Emoji",
+    "retry": "重试",
+    "more": "显示更多",
+    "noResults": "没有找到匹配的 Emoji",
+    "emojiCount": "{{count}} 个 Emoji",
+    "uploadReady": "图片已就绪，点击使用此图标",
+    "categories": {
+      "0": "表情",
+      "1": "人物",
+      "2": "动物与自然",
+      "3": "食物与饮料",
+      "4": "旅行与地点",
+      "5": "活动",
+      "6": "物品",
+      "7": "符号",
+      "8": "旗帜"
+    },
+    "styleNames": {
+      "glyphs": "Glyphs · 字形徽章",
+      "icons": "Icons · 图标",
+      "loops": "Loops · 曲线纹样",
+      "rings": "Rings · 圆环",
+      "shape-grid": "Shape Grid · 几何组合",
+      "cameo": "Cameo · 极简人像",
+      "gaze": "Gaze · 几何小脸",
+      "planets": "Planets · 星球"
     }
   }
 }

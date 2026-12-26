@@ -17,10 +17,10 @@ import (
 func TestV2ConfigOnlyEventPreservesCredentials(t *testing.T) {
 	database := openSSETestDB(t)
 	service := testSSEService(database)
-	command := "portal://secret@*/tcp4:2006/udp6:2017?tls=2&crt=%2Fcert.pem&key=%2Fkey.pem&morph=1&next=up%40key@origin.example/udp6:3017&log=debug"
+	command := "portal://0123456789abcdef0123456789abcdef@*/tcp4:2006/udp6:2017?tls=2&crt=%2Fcert.pem&key=%2Fkey.pem&morph=1&out=user:p%40ss@origin.example:1080"
 	initial := portalEvent("initial", 1, "redacted-portal", command)
 	service.ProcessEvent(initial)
-	config := "portal://*/tcp4:2006/udp6:2017?tls=2&morph=1&next=origin.example/udp6:3017&up=udp&down=udp&mux=0"
+	config := "portal://*/tcp4:2006/udp6:2017?tls=2&morph=1&out=origin.example:1080"
 	update := portalEvent("update", 1, "redacted-portal", "")
 	update.TimeStamp = initial.TimeStamp.Add(time.Second)
 	update.Instance.Config = &config
@@ -29,8 +29,8 @@ func TestV2ConfigOnlyEventPreservesCredentials(t *testing.T) {
 	if err := database.Where("instance_id = ?", "redacted-portal").First(&stored).Error; err != nil {
 		t.Fatal(err)
 	}
-	if stored.CommandLine != command || stored.ConfigLine == nil || *stored.ConfigLine != config || stored.SharedKey == nil || *stored.SharedKey != "secret" ||
-		stored.Next == nil || *stored.Next != "up%40key@origin.example/udp6:3017" || stored.CertPath == nil || *stored.CertPath != "/cert.pem" || stored.LogLevel != models.LogLevelDebug || stored.Up == nil || *stored.Up != "udp" {
+	if stored.CommandLine != command || stored.ConfigLine == nil || *stored.ConfigLine != config || stored.SharedKey == nil || *stored.SharedKey != "0123456789abcdef0123456789abcdef" ||
+		stored.Out == nil || *stored.Out != "user:p%40ss@origin.example:1080" || stored.CertPath == nil || *stored.CertPath != "/cert.pem" {
 		t.Fatalf("config-only event lost submitted values: %+v", stored)
 	}
 	staleDelete := portalEvent("delete", 1, "redacted-portal", command)

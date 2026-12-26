@@ -346,12 +346,12 @@ const DualChart = ({
 
 interface TunnelStatsChartsProps {
   instanceId?: string | null;
-  isExperimentalMode?: boolean;
+  enabled?: boolean;
 }
 
 export default function TunnelStatsCharts({
   instanceId,
-  isExperimentalMode = true,
+  enabled = true,
 }: TunnelStatsChartsProps) {
   const { t } = useTranslation("tunnels");
   const [dataHistory, setDataHistory] = useState<TunnelMonitorData[]>([]);
@@ -367,8 +367,8 @@ export default function TunnelStatsCharts({
   const [udpRxRate, setUdpRxRate] = useState(0);
   const [udpTxRate, setUdpTxRate] = useState(0);
 
-  // 检查是否满足启动条件：实验模式 + 有实例ID
-  const shouldConnect = isExperimentalMode && instanceId;
+  // 仅在用户启用实时图表并且实例存在时连接
+  const shouldConnect = enabled && instanceId;
 
   // 使用隧道监控WebSocket - 只有满足条件时才连接
   const { latestData, isConnected } = useTunnelMonitorWS(

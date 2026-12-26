@@ -1,10 +1,17 @@
 import type { SortDescriptor } from "@heroui/react";
 import type { Selection } from "@react-types/shared";
-import type { PortalTunnel } from "@/lib/types/portal";
+import {
+  egressDisplay,
+  instanceActionPath,
+  exportEgressURL,
+  loadPortals,
+  readJSON,
+  type ManagedInstance as PortalTunnel,
+  type EgressInstance,
+} from "@/lib/managed-instances";
 
 import {
   Button,
-  ButtonGroup,
   Card,
   CardBody,
   Chip,
@@ -42,6 +49,7 @@ import { useNavigate } from "react-router-dom";
 import GroupManagementDrawer from "@/components/tunnels/group-management-drawer";
 import PortalVectorQrModal from "@/components/tunnels/portal-vector-qr-modal";
 import SimpleCreateTunnelModal from "@/components/tunnels/simple-create-tunnel-modal";
+import EgressManagerModal from "@/components/tunnels/egress-manager-modal";
 import {
   buildPortalUrl,
   deriveVectorUrl,
@@ -49,12 +57,14 @@ import {
   portalNetworkLabel,
 } from "@/lib/portal-url";
 import { buildApiUrl } from "@/lib/utils";
+import { useManagement } from "@/components/providers/management-provider";
 import { copyToClipboard } from "@/lib/utils/clipboard";
 
 interface EndpointSummary {
   id: string | number;
   name: string;
   hostname?: string;
+  publicHost?: string;
   url?: string;
 }
 
@@ -123,6 +133,8 @@ const statusColor = (status: PortalTunnel["status"]) => {
 
 export default function TunnelsPage() {
   const navigate = useNavigate();
+  const { mode: managementMode, localEndpointId } = useManagement();
+  const isLocal = managementMode === "local";
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const [tunnels, setTunnels] = useState<PortalTunnel[]>([]);
@@ -153,6 +165,11 @@ export default function TunnelsPage() {
   );
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [createOpen, setCreateOpen] = useState(false);
+  const [egressOpen, setEgressOpen] = useState(false);
+  const [editEgress, setEditEgress] = useState<PortalTunnel | null>(null);
+  const [role, setRole] = useState("all");
+  const [partialError, setPartialError] = useState("");
+  const [egressMode, setEgressMode] = useState<"list" | "form">("form");
   const [urlCreateOpen, setUrlCreateOpen] = useState(false);
   const [urlCreating, setUrlCreating] = useState(false);
   const [urlCreate, setUrlCreate] = useState({
@@ -172,12 +189,12 @@ export default function TunnelsPage() {
     () =>
       zh
         ? {
-            title: "隧道管理",
-            create: "创建隧道",
+            title: isLocal ? "本机实例" : "隧道管理",
+            create: isLocal ? "创建实例" : "创建隧道",
             createOptions: "隧道创建方式",
-            createFromUrl: "通过隧道 URL 创建",
+            createFromUrl: "URL 创建",
             createFromUrlHint:
-              "粘贴完整的 portal:// URL，参数将按 Nowhere 规则校验。",
+              "粘贴完整的 portal:// 或 egress:// URL，参数将按 Nowhere 规则校验。",
             search: "搜索隧道名称...",
             allStatus: "全部状态",
             allEndpoints: "全部节点",
@@ -213,7 +230,9 @@ export default function TunnelsPage() {
             cancel: "取消",
             confirm: "确认删除",
             empty: "暂无隧道",
-            emptyHint: "创建第一条隧道以接入 Vector。",
+            emptyHint: isLocal
+              ? "直接在这台服务器上创建第一个 Portal 实例。"
+              : "创建第一条隧道以接入 Vector。",
             loading: "正在加载隧道...",
             loadFailed: "隧道列表加载失败",
             retry: "重试",
@@ -255,12 +274,12 @@ export default function TunnelsPage() {
             error: "有错误",
           }
         : {
-            title: "Tunnel",
-            create: "Create Tunnel",
+            title: isLocal ? "Local instances" : "Tunnel",
+            create: isLocal ? "Create instance" : "Create Tunnel",
             createOptions: "Tunnel creation options",
-            createFromUrl: "Create from Tunnel URL",
+            createFromUrl: "Create from URL",
             createFromUrlHint:
-              "Paste a complete portal:// URL. Parameters are validated using Nowhere rules.",
+              "Paste a complete portal:// or egress:// URL. Parameters are validated using Nowhere rules.",
             search: "Search tunnel name...",
             allStatus: "All Status",
             allEndpoints: "All Nodes",
@@ -338,7 +357,7 @@ export default function TunnelsPage() {
             offline: "Offline",
             error: "Error",
           },
-    [zh],
+    [zh, isLocal],
   );
 
   const sortOptions = useMemo(
@@ -346,11 +365,11 @@ export default function TunnelsPage() {
       { key: "id", label: copy.sortId },
       { key: "sorts", label: copy.sortWeight },
       { key: "name", label: copy.sortName },
-      { key: "endpoint_id", label: copy.sortEndpoint },
+      ...(!isLocal ? [{ key: "endpoint_id", label: copy.sortEndpoint }] : []),
       { key: "status", label: copy.sortStatus },
       { key: "listen_port", label: copy.sortPort },
     ],
-    [copy],
+    [copy, isLocal],
   );
 
   const endpointMap = useMemo(
@@ -382,17 +401,17 @@ export default function TunnelsPage() {
     [copy],
   );
 
-  const getTlsModeText = useCallback(
-    (value?: string) => (value === "2" ? copy.tlsMode2 : copy.tlsMode1),
-    [copy],
-  );
-
   const selectedTunnels = useMemo(() => {
     if (selectedKeys === "all") return tunnels;
     const selected = new Set(Array.from(selectedKeys).map(String));
 
     return tunnels.filter((tunnel) => selected.has(String(tunnel.id)));
   }, [selectedKeys, tunnels]);
+
+  useEffect(
+    () => setSelectedKeys(new Set()),
+    [page, role, search, status, endpointId, groupId, rowsPerPage],
+  );
 
   const showTableSkeleton = loading && tunnels.length === 0;
 
@@ -413,11 +432,38 @@ export default function TunnelsPage() {
   }, [selectedKeys, tunnels]);
 
   const exportConfig = useMemo(
-    () => selectedTunnels.map((tunnel) => buildPortalUrl(tunnel)).join("\n"),
+    () =>
+      selectedTunnels
+        .map((tunnel) =>
+          tunnel.role === "egress"
+            ? tunnel.egress?.config
+              ? exportEgressURL(tunnel.egress.config)
+              : ""
+            : buildPortalUrl(tunnel),
+        )
+        .join("\n"),
     [selectedTunnels],
   );
 
   const fetchEndpoints = useCallback(async () => {
+    if (isLocal) {
+      setUrlCreate((current) => ({
+        ...current,
+        endpointId: String(localEndpointId),
+      }));
+      try {
+        const r = await fetch(buildApiUrl("/api/local/status"));
+        if (r.ok) {
+          const local = await r.json();
+          setEndpoints([
+            { id: local.id, name: local.name, hostname: local.publicHost },
+          ]);
+        }
+      } catch {
+        setEndpoints([]);
+      }
+      return;
+    }
     try {
       const response = await fetch(buildApiUrl("/api/endpoints/simple"));
 
@@ -432,7 +478,7 @@ export default function TunnelsPage() {
     } catch {
       setEndpoints([]);
     }
-  }, []);
+  }, [isLocal, localEndpointId]);
 
   const fetchGroups = useCallback(async () => {
     setGroupsLoading(true);
@@ -453,36 +499,81 @@ export default function TunnelsPage() {
     setLoading(true);
     setError("");
     try {
-      const params = new URLSearchParams({
-        page: String(page),
-        page_size: String(rowsPerPage),
-      });
-
-      if (search) params.set("search", search);
-      if (status !== "all") params.set("status", status);
-      if (endpointId !== "all") params.set("endpoint_id", endpointId);
-      if (groupId !== "all") params.set("group_id", groupId);
-      if (sortDescriptor.column) {
-        params.set("sort_by", String(sortDescriptor.column));
-        params.set(
-          "sort_order",
-          sortDescriptor.direction === "ascending" ? "asc" : "desc",
-        );
-      }
-
-      const response = await fetch(
-        buildApiUrl(`/api/tunnels?${params.toString()}`),
+      const portalQuery =
+        groupId !== "all" ? `&group_id=${encodeURIComponent(groupId)}` : "";
+      const portalRows =
+        role === "egress" ? [] : await loadPortals(portalQuery);
+      const servers = isLocal
+        ? [{ id: localEndpointId, name: endpoints[0]?.name || "Local" }]
+        : endpoints;
+      const targets =
+        endpointId === "all"
+          ? servers
+          : servers.filter((e) => String(e.id) === endpointId);
+      const failed: string[] = [];
+      const exits =
+        role === "portal" || groupId !== "all"
+          ? []
+          : (
+              await Promise.all(
+                targets.map(async (ep) => {
+                  try {
+                    const body = await readJSON(
+                      `/api/egresses?endpointId=${ep.id}`,
+                    );
+                    return (body.data || []).map((row: EgressInstance) =>
+                      egressDisplay(row, ep),
+                    );
+                  } catch {
+                    failed.push(ep.name);
+                    return [];
+                  }
+                }),
+              )
+            ).flat();
+      setPartialError(
+        failed.length
+          ? `${zh ? "无法读取 Egress：" : "Egress unavailable: "}${failed.join("、")}`
+          : "",
       );
-      const body = await response.json();
-
-      if (!response.ok) throw new Error(body.error || copy.loadFailed);
+      const combined: PortalTunnel[] = [...portalRows, ...exits].filter(
+        (r) =>
+          (endpointId === "all" || String(r.endpointId) === endpointId) &&
+          (status === "all" || r.status === status) &&
+          (!search || r.name.toLowerCase().includes(search.toLowerCase())),
+      );
+      const key = String(sortDescriptor.column || "id");
+      const field = (r: PortalTunnel) =>
+        key === "endpoint_id"
+          ? r.endpointId
+          : key === "listen_port"
+            ? Number(r.listenPort)
+            : key === "sorts"
+              ? r.sorts || 0
+              : key === "id"
+                ? String(r.id)
+                : r[key as keyof PortalTunnel];
+      combined.sort((a, b) => {
+        const x = field(a),
+          y = field(b);
+        const cmp =
+          typeof x === "number" && typeof y === "number"
+            ? x - y
+            : String(x ?? "").localeCompare(String(y ?? ""), undefined, {
+                numeric: true,
+              });
+        return sortDescriptor.direction === "ascending" ? cmp : -cmp;
+      });
+      const pages = Math.max(1, Math.ceil(combined.length / rowsPerPage));
+      if (page > pages) setPage(pages);
       setTunnels(
-        (body.data ?? []).filter(
-          (item: PortalTunnel) => item.type === "portal",
+        combined.slice(
+          (Math.min(page, pages) - 1) * rowsPerPage,
+          Math.min(page, pages) * rowsPerPage,
         ),
       );
-      setTotalItems(body.total ?? 0);
-      setTotalPages(Math.max(1, body.total_pages ?? 1));
+      setTotalItems(combined.length);
+      setTotalPages(pages);
     } catch (fetchError) {
       const message =
         fetchError instanceof Error ? fetchError.message : copy.loadFailed;
@@ -498,6 +589,11 @@ export default function TunnelsPage() {
     page,
     rowsPerPage,
     search,
+    role,
+    endpoints,
+    isLocal,
+    localEndpointId,
+    zh,
     sortDescriptor.column,
     sortDescriptor.direction,
     status,
@@ -539,7 +635,7 @@ export default function TunnelsPage() {
 
   const performAction = async (tunnel: PortalTunnel, action: PortalAction) => {
     const response = await fetch(
-      buildApiUrl(`/api/tunnels/${tunnel.id}/action`),
+      buildApiUrl(instanceActionPath(tunnel, true)),
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -618,7 +714,9 @@ export default function TunnelsPage() {
   };
 
   const deleteOne = async (tunnelId: string) => {
-    const response = await fetch(buildApiUrl(`/api/tunnels/${tunnelId}`), {
+    const target = tunnels.find((row) => String(row.id) === tunnelId);
+    if (!target) throw new Error(copy.actionFailed);
+    const response = await fetch(buildApiUrl(instanceActionPath(target)), {
       method: "DELETE",
     });
     const body = await response.json();
@@ -662,15 +760,22 @@ export default function TunnelsPage() {
     }
     setUrlCreating(true);
     try {
-      const response = await fetch(buildApiUrl("/api/tunnels/create_by_url"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          endpointId: Number(urlCreate.endpointId),
-          name: urlCreate.name.trim(),
-          url: urlCreate.url.trim(),
-        }),
-      });
+      const isEgress = urlCreate.url
+        .trim()
+        .toLowerCase()
+        .startsWith("egress://");
+      const response = await fetch(
+        buildApiUrl(isEgress ? "/api/egresses" : "/api/tunnels/create_by_url"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(isLocal ? {} : { endpointId: Number(urlCreate.endpointId) }),
+            name: urlCreate.name.trim() || (isEgress ? "Egress" : ""),
+            url: urlCreate.url.trim(),
+          }),
+        },
+      );
       const body = await response.json();
 
       if (!response.ok || body.success === false)
@@ -694,6 +799,7 @@ export default function TunnelsPage() {
   };
 
   const resetFilters = () => {
+    setRole("all");
     setSearchInput("");
     setSearch("");
     setStatus("all");
@@ -703,10 +809,23 @@ export default function TunnelsPage() {
     setPage(1);
   };
 
-  const openDetails = (tunnel: PortalTunnel) =>
+  const openDetails = (tunnel: PortalTunnel) => {
+    if (tunnel.role === "egress" && !tunnel.egress?.config) {
+      addToast({
+        title: tunnel.egress?.configError || copy.loadFailed,
+        color: "warning",
+      });
+      return;
+    }
+    if (tunnel.role === "egress") {
+      setEditEgress(tunnel);
+      setEgressOpen(true);
+      return;
+    }
     navigate(`/tunnels/details?id=${tunnel.id}`);
+  };
 
-  const groupFilter = (
+  const groupFilter = (groupsLoading || groups.length > 0) && (
     <div className="flex min-h-8 flex-wrap items-center gap-2">
       <Button
         color={groupId === "all" ? "primary" : "default"}
@@ -757,38 +876,6 @@ export default function TunnelsPage() {
       {formatBytes((tunnel.totalTx ?? 0) + (tunnel.totalRx ?? 0))}
     </span>
   );
-
-  const sharedKeyInfo = (tunnel: PortalTunnel) => {
-    const sharedKey = tunnel.sharedKey?.trim();
-
-    if (!sharedKey) return <span className="text-default-400">-</span>;
-
-    return (
-      <div className="flex min-w-0 items-center gap-1">
-        <Tooltip
-          content={
-            <span className="break-all font-mono text-xs">{sharedKey}</span>
-          }
-        >
-          <span className="min-w-0 truncate font-mono text-xs text-default-600">
-            {sharedKey}
-          </span>
-        </Tooltip>
-        <Tooltip content={copy.copyKey}>
-          <Button
-            isIconOnly
-            aria-label={copy.copyKey}
-            className="shrink-0"
-            size="sm"
-            variant="light"
-            onPress={() => copyToClipboard(sharedKey, copy.copyKey)}
-          >
-            <Icon icon="lucide:copy" width={14} />
-          </Button>
-        </Tooltip>
-      </div>
-    );
-  };
 
   const rowActions = (tunnel: PortalTunnel) => {
     const busy = busyIds.has(String(tunnel.id));
@@ -849,26 +936,36 @@ export default function TunnelsPage() {
           <Button
             isIconOnly
             aria-label={copy.edit}
+            isDisabled={
+              busy || (tunnel.role === "egress" && !tunnel.egress?.config)
+            }
             color="warning"
             size="sm"
             variant="light"
-            onPress={() => setEditTunnel(tunnel)}
+            onPress={() => {
+              if (tunnel.role === "egress") {
+                setEditEgress(tunnel);
+                setEgressOpen(true);
+              } else setEditTunnel(tunnel);
+            }}
           >
             <Icon icon="lucide:pencil" width={15} />
           </Button>
         </Tooltip>
-        <Tooltip content={copy.showVector}>
-          <Button
-            isIconOnly
-            aria-label={copy.showVector}
-            color="primary"
-            size="sm"
-            variant="light"
-            onPress={() => setQrTunnel(tunnel)}
-          >
-            <Icon icon="lucide:qr-code" width={16} />
-          </Button>
-        </Tooltip>
+        {tunnel.role !== "egress" && (
+          <Tooltip content={copy.showVector}>
+            <Button
+              isIconOnly
+              aria-label={copy.showVector}
+              color="primary"
+              size="sm"
+              variant="light"
+              onPress={() => setQrTunnel(tunnel)}
+            >
+              <Icon icon="lucide:qr-code" width={16} />
+            </Button>
+          </Tooltip>
+        )}
         <Tooltip content={copy.delete}>
           <Button
             isIconOnly
@@ -887,7 +984,14 @@ export default function TunnelsPage() {
 
   return (
     <div className="w-full">
-      <header className="mb-4 flex items-center justify-between gap-3">
+      {isLocal && (
+        <p className="mb-3 text-sm text-default-500">
+          {zh
+            ? "在这台服务器上直接创建和管理 Portal / Egress 实例。"
+            : "Create and manage Portal / Egress instances directly on this server."}
+        </p>
+      )}
+      <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <h1 className="truncate text-2xl font-semibold text-foreground">
             {copy.title}
@@ -898,9 +1002,8 @@ export default function TunnelsPage() {
             </Chip>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
-            className="hidden sm:flex"
             color="warning"
             startContent={<Icon icon="lucide:tags" width={17} />}
             variant="flat"
@@ -908,50 +1011,39 @@ export default function TunnelsPage() {
           >
             {copy.groupManagement}
           </Button>
-          <ButtonGroup>
-            <Button
-              aria-label={copy.create}
-              color="primary"
-              startContent={<Icon icon="lucide:plus" width={17} />}
-              onPress={() => setCreateOpen(true)}
-            >
-              <span className="hidden sm:inline">{copy.create}</span>
-              <span className="sm:hidden">{zh ? "隧道" : "Tunnel"}</span>
-            </Button>
-            <Dropdown placement="bottom-end">
-              <DropdownTrigger>
-                <Button
-                  isIconOnly
-                  aria-label={copy.createOptions}
-                  color="primary"
-                >
-                  <Icon icon="lucide:chevron-down" width={16} />
-                </Button>
-              </DropdownTrigger>
-              <DropdownMenu aria-label={copy.createOptions}>
-                <DropdownItem
-                  key="url"
-                  startContent={<Icon icon="lucide:terminal" width={17} />}
-                  onPress={() => setUrlCreateOpen(true)}
-                >
-                  {copy.createFromUrl}
-                </DropdownItem>
-                <DropdownItem
-                  key="groups"
-                  className="sm:hidden"
-                  startContent={<Icon icon="lucide:tags" width={17} />}
-                  onPress={() => setGroupDrawerOpen(true)}
-                >
-                  {copy.groupManagement}
-                </DropdownItem>
-              </DropdownMenu>
-            </Dropdown>
-          </ButtonGroup>
+          <Button
+            color="primary"
+            startContent={<Icon icon="lucide:plus" width={17} />}
+            onPress={() => setCreateOpen(true)}
+          >
+            {zh ? "创建 Portal" : "Create Portal"}
+          </Button>
+          <Button
+            color="primary"
+            variant="flat"
+            startContent={<Icon icon="lucide:route" width={17} />}
+            onPress={() => {
+              setEditEgress(null);
+              setEgressMode("form");
+              setEgressOpen(true);
+            }}
+          >
+            {zh ? "创建 Egress" : "Create Egress"}
+          </Button>
+          <Button
+            variant="flat"
+            startContent={<Icon icon="lucide:terminal" width={17} />}
+            onPress={() => setUrlCreateOpen(true)}
+          >
+            {copy.createFromUrl}
+          </Button>
         </div>
       </header>
 
       <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-center">
-        <div className="grid flex-1 gap-2 sm:grid-cols-[minmax(220px,1fr)_150px_180px] xl:max-w-[620px]">
+        <div
+          className={`grid flex-1 gap-2 ${isLocal ? "sm:grid-cols-[minmax(220px,1fr)_150px] xl:max-w-[480px]" : "sm:grid-cols-[minmax(220px,1fr)_150px_180px] xl:max-w-[620px]"}`}
+        >
           <Input
             isClearable
             aria-label={copy.search}
@@ -983,24 +1075,26 @@ export default function TunnelsPage() {
             <SelectItem key="error">{copy.error}</SelectItem>
             <SelectItem key="offline">{copy.offline}</SelectItem>
           </Select>
-          <Select
-            aria-label={copy.allEndpoints}
-            selectedKeys={new Set([endpointId])}
-            size="sm"
-            onSelectionChange={(keys) => {
-              setEndpointId(String(Array.from(keys)[0] ?? "all"));
-              setPage(1);
-            }}
-          >
-            <SelectItem key="all">{copy.allEndpoints}</SelectItem>
-            <>
-              {endpoints.map((endpoint) => (
-                <SelectItem key={String(endpoint.id)}>
-                  {endpoint.name}
-                </SelectItem>
-              ))}
-            </>
-          </Select>
+          {!isLocal && (
+            <Select
+              aria-label={copy.allEndpoints}
+              selectedKeys={new Set([endpointId])}
+              size="sm"
+              onSelectionChange={(keys) => {
+                setEndpointId(String(Array.from(keys)[0] ?? "all"));
+                setPage(1);
+              }}
+            >
+              <SelectItem key="all">{copy.allEndpoints}</SelectItem>
+              <>
+                {endpoints.map((endpoint) => (
+                  <SelectItem key={String(endpoint.id)}>
+                    {endpoint.name}
+                  </SelectItem>
+                ))}
+              </>
+            </Select>
+          )}
         </div>
 
         {selectedCount > 0 && (
@@ -1174,6 +1268,34 @@ export default function TunnelsPage() {
 
       <Card className="border border-default-100 shadow-none">
         <CardBody className="gap-4 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {["all", "portal", "egress"].map((value) => (
+              <Button
+                key={value}
+                size="sm"
+                variant={role === value ? "solid" : "flat"}
+                color={role === value ? "primary" : "default"}
+                onPress={() => {
+                  setRole(value);
+                  setPage(1);
+                  setSelectedKeys(new Set());
+                }}
+              >
+                {value === "all"
+                  ? zh
+                    ? "全部类型"
+                    : "All types"
+                  : value === "portal"
+                    ? "Portal"
+                    : "Egress"}
+              </Button>
+            ))}
+          </div>
+          {partialError && (
+            <p role="alert" className="text-sm text-warning">
+              {partialError}
+            </p>
+          )}
           {groupFilter}
 
           <div className="hidden overflow-x-auto md:block [&_th:first-child]:!w-10 [&_th:first-child]:!max-w-10">
@@ -1198,26 +1320,30 @@ export default function TunnelsPage() {
                 <TableColumn key="name" allowsSorting minWidth={170}>
                   {copy.name}
                 </TableColumn>
+                <TableColumn key="role" width={100}>
+                  {zh ? "类型" : "Type"}
+                </TableColumn>
                 <TableColumn key="instance_id" minWidth={112}>
                   {copy.instanceId}
                 </TableColumn>
-                <TableColumn key="endpoint_id" allowsSorting minWidth={120}>
+                <TableColumn
+                  className={isLocal ? "hidden" : undefined}
+                  key="endpoint_id"
+                  allowsSorting
+                  minWidth={120}
+                >
                   {copy.endpoint}
                 </TableColumn>
                 <TableColumn key="listen_port" allowsSorting minWidth={150}>
-                  {copy.listen}
+                  {zh ? "监听 / Portal 地址" : "Listen / Portal address"}
                 </TableColumn>
-                <TableColumn key="dial" minWidth={110}>
-                  {copy.dial}
-                </TableColumn>
-                <TableColumn key="tls_mode" minWidth={84}>
-                  {copy.tls}
-                </TableColumn>
+
                 <TableColumn key="network" minWidth={88}>
                   {copy.network}
                 </TableColumn>
-                <TableColumn key="shared_key" minWidth={160}>
-                  {copy.sharedKey}
+
+                <TableColumn key="morph" minWidth={105}>
+                  Morph
                 </TableColumn>
                 <TableColumn key="status" allowsSorting width={100}>
                   {copy.status}
@@ -1297,11 +1423,22 @@ export default function TunnelsPage() {
                       </Tooltip>
                     </TableCell>
                     <TableCell>
+                      <Chip
+                        size="sm"
+                        variant="flat"
+                        color={
+                          tunnel.role === "egress" ? "secondary" : "primary"
+                        }
+                      >
+                        {tunnel.role === "egress" ? "Egress" : "Portal"}
+                      </Chip>
+                    </TableCell>
+                    <TableCell>
                       <span className="font-mono text-xs text-default-600">
                         {tunnel.instanceId || `#${tunnel.id}`}
                       </span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className={isLocal ? "hidden" : undefined}>
                       <Tooltip content={getEndpointName(tunnel)}>
                         <span className="block max-w-40 truncate text-sm text-default-600">
                           {getEndpointName(tunnel)}
@@ -1318,23 +1455,22 @@ export default function TunnelsPage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <span className="font-mono text-sm text-default-600">
-                        {tunnel.dial || "auto"}
+                      <span className="whitespace-nowrap text-sm text-default-600">
+                        {tunnel.role === "egress" && !tunnel.egress?.config
+                          ? "—"
+                          : portalNetworkLabel(tunnel) === "TCP + UDP"
+                            ? "MIX"
+                            : portalNetworkLabel(tunnel)}
                       </span>
                     </TableCell>
                     <TableCell>
-                      <span className="text-sm text-default-600">
-                        {getTlsModeText(tunnel.tlsMode)}
+                      <span className="whitespace-nowrap text-sm text-default-600">
+                        {tunnel.morph === "1"
+                          ? `${tunnel.grade || "core"} / ${tunnel.cipher || "aes"}`
+                          : i18n.language.startsWith("zh")
+                            ? "关闭"
+                            : "Off"}
                       </span>
-                    </TableCell>
-                    <TableCell>
-                      <span className="font-mono text-sm text-default-600">
-                        {portalNetworkLabel(tunnel)}
-                        {tunnel.morph === "1" ? " · Morph" : ""}
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      <div className="max-w-44">{sharedKeyInfo(tunnel)}</div>
                     </TableCell>
                     <TableCell>
                       <Chip
@@ -1400,6 +1536,9 @@ export default function TunnelsPage() {
                       <p className="line-clamp-2 break-all font-semibold">
                         {tunnel.name}
                       </p>
+                      <Chip size="sm" variant="flat">
+                        {tunnel.role === "egress" ? "Egress" : "Portal"}
+                      </Chip>
                     </button>
                     <Chip
                       className="shrink-0"
@@ -1420,14 +1559,16 @@ export default function TunnelsPage() {
                         {tunnel.instanceId || `#${tunnel.id}`}
                       </dd>
                     </div>
-                    <div className="min-w-0">
-                      <dt className="text-xs text-default-400">
-                        {copy.endpoint}
-                      </dt>
-                      <dd className="mt-1 truncate">
-                        {getEndpointName(tunnel)}
-                      </dd>
-                    </div>
+                    {!isLocal && (
+                      <div className="min-w-0">
+                        <dt className="text-xs text-default-400">
+                          {copy.endpoint}
+                        </dt>
+                        <dd className="mt-1 truncate">
+                          {getEndpointName(tunnel)}
+                        </dd>
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <dt className="text-xs text-default-400">
                         {copy.listen}
@@ -1440,30 +1581,27 @@ export default function TunnelsPage() {
                         ))}
                       </dd>
                     </div>
-                    <div className="min-w-0">
-                      <dt className="text-xs text-default-400">{copy.dial}</dt>
-                      <dd className="mt-1 truncate font-mono">
-                        {tunnel.dial || "auto"}
-                      </dd>
-                    </div>
-                    <div className="min-w-0">
-                      <dt className="text-xs text-default-400">{copy.tls}</dt>
-                      <dd className="mt-1">{getTlsModeText(tunnel.tlsMode)}</dd>
-                    </div>
+
                     <div className="min-w-0">
                       <dt className="text-xs text-default-400">
                         {copy.network}
                       </dt>
                       <dd className="mt-1 truncate font-mono">
-                        {portalNetworkLabel(tunnel)}
-                        {tunnel.morph === "1" ? " · Morph" : ""}
+                        {portalNetworkLabel(tunnel) === "TCP + UDP"
+                          ? "MIX"
+                          : portalNetworkLabel(tunnel)}
                       </dd>
                     </div>
+
                     <div className="min-w-0">
-                      <dt className="text-xs text-default-400">
-                        {copy.sharedKey}
-                      </dt>
-                      <dd className="mt-1">{sharedKeyInfo(tunnel)}</dd>
+                      <dt className="text-xs text-default-400">Morph</dt>
+                      <dd className="mt-1">
+                        {tunnel.morph === "1"
+                          ? `${tunnel.grade || "core"} / ${tunnel.cipher || "aes"}`
+                          : i18n.language.startsWith("zh")
+                            ? "关闭"
+                            : "Off"}
+                      </dd>
                     </div>
                     <div className="min-w-0">
                       <dt className="text-xs text-default-400">
@@ -1503,6 +1641,18 @@ export default function TunnelsPage() {
         />
       )}
 
+      {egressOpen && (
+        <EgressManagerModal
+          isOpen
+          onOpenChange={setEgressOpen}
+          initialMode={egressMode}
+          initialEgress={editEgress?.egress}
+          initialEndpointId={
+            editEgress ? String(editEgress.endpointId) : undefined
+          }
+          onSaved={fetchTunnels}
+        />
+      )}
       <Modal
         isOpen={urlCreateOpen}
         placement="center"
@@ -1524,27 +1674,29 @@ export default function TunnelsPage() {
                 <p className="text-sm text-default-500">
                   {copy.createFromUrlHint}
                 </p>
-                <Select
-                  isRequired
-                  label={copy.endpoint}
-                  selectedKeys={
-                    urlCreate.endpointId
-                      ? new Set([urlCreate.endpointId])
-                      : new Set()
-                  }
-                  onSelectionChange={(keys) =>
-                    setUrlCreate((current) => ({
-                      ...current,
-                      endpointId: String(Array.from(keys)[0] ?? ""),
-                    }))
-                  }
-                >
-                  {endpoints.map((endpoint) => (
-                    <SelectItem key={String(endpoint.id)}>
-                      {endpoint.name}
-                    </SelectItem>
-                  ))}
-                </Select>
+                {!isLocal && (
+                  <Select
+                    isRequired
+                    label={copy.endpoint}
+                    selectedKeys={
+                      urlCreate.endpointId
+                        ? new Set([urlCreate.endpointId])
+                        : new Set()
+                    }
+                    onSelectionChange={(keys) =>
+                      setUrlCreate((current) => ({
+                        ...current,
+                        endpointId: String(Array.from(keys)[0] ?? ""),
+                      }))
+                    }
+                  >
+                    {endpoints.map((endpoint) => (
+                      <SelectItem key={String(endpoint.id)}>
+                        {endpoint.name}
+                      </SelectItem>
+                    ))}
+                  </Select>
+                )}
                 <Input
                   label={copy.optionalName}
                   value={urlCreate.name}
@@ -1555,7 +1707,7 @@ export default function TunnelsPage() {
                 <Input
                   isRequired
                   label={copy.url}
-                  placeholder="portal://shared-key@:2077?net=mix&tls=1"
+                  placeholder="portal://KEY@HOST:PORT / egress://KEY@HOST:PORT"
                   value={urlCreate.url}
                   onValueChange={(url) =>
                     setUrlCreate((current) => ({ ...current, url }))

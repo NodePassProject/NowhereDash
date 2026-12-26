@@ -47,7 +47,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import { formatServiceEndpoint, portalServiceEndpoint } from "@/lib/portal-url";
+import { portalServiceEndpoint } from "@/lib/portal-url";
 import SubscriptionIconPicker from "@/components/subscriptions/subscription-icon-picker";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import {
@@ -280,16 +280,17 @@ const portalUrlPreview = (
     network === "tcp" || network === "udp"
       ? network
       : preferences?.upCarrier || "tcp";
-  const down =
-    network === "tcp" || network === "udp"
-      ? network
-      : preferences?.downCarrier || "tcp";
-  const query = new URLSearchParams({ up, down });
+  const query = new URLSearchParams({ net: up, morph: portal.morph || "1" });
+  if (query.get("morph") !== "0") {
+    query.set("grade", portal.grade || "core");
+    query.set("cipher", portal.cipher || "aes");
+  }
+  const formattedHost = endpoint.host.includes(":")
+    ? `[${endpoint.host}]`
+    : endpoint.host;
+  const port = up === "tcp" ? endpoint.tcpPort : endpoint.udpPort;
 
-  if (up === "tcp" || down === "tcp") query.set("mux", "1");
-  query.set("morph", portal.morph || "0");
-
-  return `nowhere://${encodeURIComponent(credential)}@${formatServiceEndpoint(endpoint)}?${query.toString()}#${encodeURIComponent(name)}`;
+  return `nowhere://${encodeURIComponent(credential)}@${formattedHost}:${port}?${query.toString()}#${encodeURIComponent(name)}`;
 };
 
 function FieldLabel({ label, required = false }: FieldLabelProps) {

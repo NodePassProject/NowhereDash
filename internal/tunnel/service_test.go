@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestCreateAndUpdateV2Portal(t *testing.T) {
+func TestCreateAndUpdateNW3Portal(t *testing.T) {
 	database, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -50,8 +51,8 @@ func TestCreateAndUpdateV2Portal(t *testing.T) {
 	nowhere.GetCache().Set(cacheKey, upstream.URL, endpoint.APIKey)
 	t.Cleanup(func() { nowhere.GetCache().Delete(cacheKey) })
 	tcp, udp, morph := "2006", "2017", "1"
-	req := PortalRequest{Name: "v2", EndpointID: endpoint.ID, ListenHost: "*", SharedKey: "secret", TCPPort: &tcp, UDPPort: &udp, TCPFamily: "4", UDPFamily: "6", Morph: &morph}
-	req.Next, req.Mux = "up%40key@origin.example/udp6:3017", "1"
+	req := PortalRequest{Name: "v2", EndpointID: endpoint.ID, ListenHost: "*", SharedKey: "0123456789abcdef0123456789abcdef", TCPPort: &tcp, UDPPort: &udp, TCPFamily: "4", UDPFamily: "6", Morph: &morph}
+	req.Out, req.Dial4, req.Dial6 = "direct", "auto", "::1"
 	req.LogLevel = "event" // Forms and legacy backups must emit a supported level.
 	service := NewService(database)
 	created, err := service.CreatePortal(req)
@@ -67,7 +68,8 @@ func TestCreateAndUpdateV2Portal(t *testing.T) {
 	}
 	disabled, disabledMorph := "", "0"
 	req.TCPPort, req.Morph = &disabled, &disabledMorph
-	req.Next, req.Socks = "none", "user:p%40ss@proxy.example:1080"
+	req.Out, req.Dial4, req.Dial6 = "user:p%40ss@proxy.example:1080", "", ""
+	req.Dial = "auto"
 	updated, err := service.UpdatePortal(created.ID, req)
 	if err != nil {
 		t.Fatal(err)
@@ -84,15 +86,35 @@ func TestCreateAndUpdateV2Portal(t *testing.T) {
 	}
 	first, _ := url.Parse(commands[0])
 	second, _ := url.Parse(commands[1])
-	if first.Query().Get("log") != "info" || second.Query().Get("log") != "info" || stored.LogLevel != models.LogLevelInfo {
+	if first.Query().Has("log") || second.Query().Has("log") || stored.LogLevel != models.LogLevelInfo {
 		t.Fatalf("legacy log level reached the runtime: %v", commands)
 	}
 	if first.Path != "/tcp4:2006/udp6:2017" || first.Query().Get("morph") != "1" || second.Path != "/udp6:2017" || second.Query().Get("morph") != "0" {
 		t.Fatalf("incorrect remote commands: %v", commands)
 	}
-	if !strings.Contains(first.RawQuery, "next=up%40key@origin.example/udp6:3017") || first.Query().Get("up") != "udp" || first.Query().Get("mux") != "0" ||
-		!strings.Contains(second.RawQuery, "socks=user:p%40ss@proxy.example:1080") || value(stored.Next) != "none" || value(stored.Socks) != req.Socks {
-		t.Fatalf("form credentials or automatic next defaults changed: %v", commands)
+	if first.Query().Get("out") != "direct" || first.Query().Get("dial4") != "auto" ||
+		first.Query().Get("dial6") != "::1" || !strings.Contains(second.RawQuery, "out=user:p%40ss@proxy.example:1080") || value(stored.Out) != req.Out || stored.Dial4 != nil || stored.Dial6 != nil {
+		t.Fatalf("NW3 form routing did not round trip: %v", commands)
+	}
+	converted, err := service.EnableEgressOutlet(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commands) != 3 {
+		t.Fatalf("outlet conversion commands = %d", len(commands))
+	}
+	third, _ := url.Parse(commands[2])
+	if third.Query().Get("out") != "egress" || third.Query().Has("dial") || third.Query().Has("dial4") || third.Query().Has("dial6") {
+		t.Fatal("Egress outlet must remove incompatible source bindings")
+	}
+	if third.Path != second.Path || third.Query().Get("morph") != second.Query().Get("morph") || value(converted.SharedKey) != value(updated.SharedKey) || converted.EnableLogStore != updated.EnableLogStore || converted.Name != updated.Name {
+		t.Fatal("outlet conversion changed unrelated Portal settings")
+	}
+	if _, err := service.EnableEgressOutlet(created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(commands) != 3 {
+		t.Fatal("already enabled outlet must not update runtime again")
 	}
 }
 
@@ -124,7 +146,7 @@ func TestApplyInstanceStateUsesConfigURLAndPreservesMetadata(t *testing.T) {
 	tags := map[string]string{"region": "sg"}
 	peerSID := "peer-1"
 	commandURL := "portal://runtime@*/tcp:2077"
-	configURL := "portal://*/tcp:2077?tls=1&morph=0&rate=0&etar=0&dial=auto&socks=none&next=none"
+	configURL := "portal://*/tcp:2077?tls=1&morph=1&rate=0&etar=0&dial=auto&out=direct"
 	tunnel := models.Tunnel{
 		CommandLine: commandURL,
 		Tags:        &tags,
@@ -257,6 +279,11 @@ func TestDeleteTunnelAccountsSubscriptionTrafficBeforeRemovingLink(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	if err := db.AutoMigrate(
 		&models.Endpoint{}, &models.Tunnel{}, &models.TunnelOperationLog{}, &models.TunnelGroup{},
 		&models.PortalSubscription{}, &models.PortalSubscriptionTunnel{}, &models.PortalSubscriptionExternalNode{},
@@ -284,7 +311,9 @@ func TestDeleteTunnelAccountsSubscriptionTrafficBeforeRemovingLink(t *testing.T)
 	if err := db.Model(&portal).Update("tcp_rx", 175).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := NewService(db).DeleteTunnel(portal.ID); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := NewService(db.WithContext(ctx)).DeleteTunnel(portal.ID); err != nil {
 		t.Fatal(err)
 	}
 	var stored models.PortalSubscription
