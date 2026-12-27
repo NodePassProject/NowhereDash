@@ -1362,7 +1362,7 @@ WorkingDirectory=$DASH_INSTALL_DIR
 Environment=HOME=$DASH_INSTALL_DIR
 EnvironmentFile=$DASH_CONFIG
 ExecStart="$DASH_BINARY"
-Restart=on-failure
+Restart=always
 RestartSec=3
 TimeoutStopSec=30
 LimitNOFILE=65536

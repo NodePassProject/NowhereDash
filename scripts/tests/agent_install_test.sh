@@ -130,3 +130,13 @@ printf 'Advertised node address reporting tests passed.\n'
     stage_node_agent
 )
 printf 'Standalone Agent release selection passed.\n'
+
+# Setup exits successfully after saving the database configuration. systemd
+# must restart even on exit 0, otherwise the first login sees a dead service.
+(
+    make_work_dir
+    DASH_UNIT="$WORK_DIR/formal-dashboard.service"
+    write_dash_service
+    [[ "$(cat "$DASH_UNIT")" == *'Restart=always'* ]]
+)
+printf 'Dash restarts after successful first-run setup.\n'
