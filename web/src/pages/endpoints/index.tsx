@@ -123,6 +123,7 @@ interface FormattedEndpoint extends EndpointWithRelations, EndpointBilling {
   apiKey: string;
   hostname?: string;
   tunnelCount: number;
+  egressCount?: number;
   activeInstances: number;
   createdAt: Date;
   updatedAt: Date;
@@ -862,7 +863,7 @@ export default function EndpointsPage() {
   const getEndpointDisplayData = (endpoint: FormattedEndpoint) => {
     return {
       status: endpoint.status,
-      tunnelCount: endpoint.tunnelCount || 0,
+      tunnelCount: (endpoint.tunnelCount || 0) + (endpoint.egressCount || 0),
       canRetry: endpoint.status === "FAIL" || endpoint.status === "DISCONNECT",
     };
   };

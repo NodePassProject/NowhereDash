@@ -28,6 +28,7 @@ type Endpoint struct {
 	Log                   *string        `json:"log,omitempty" gorm:"type:text;column:log"`
 	TLS                   *string        `json:"tls,omitempty" gorm:"type:text;column:tls"`
 	Crt                   *string        `json:"crt,omitempty" gorm:"type:text;column:crt"`
+	EgressCount           int64          `json:"egressCount,omitempty" gorm:"default:0;column:egress_count"`
 	TunnelCount           int64          `json:"tunnelCount,omitempty" gorm:"default:0;column:tunnel_count"`
 	KeyPath               *string        `json:"keyPath,omitempty" gorm:"type:text;column:key_path"`
 	Uptime                *int64         `json:"uptime,omitempty" gorm:"column:uptime"`

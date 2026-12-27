@@ -22,7 +22,7 @@ import (
 // Service SSE服务
 type Service struct {
 	inventoryMu      sync.RWMutex
-	managedInstances map[int64]map[string]struct{}
+	managedInstances map[int64]map[string]string
 	// 客户端管理
 	clients    map[string]*Client            // 全局客户端
 	tunnelSubs map[string]map[string]*Client // 隧道订阅者
@@ -497,10 +497,10 @@ func (s *Service) observeManagedInstance(p SSEResp) bool {
 	s.inventoryMu.Lock()
 	defer s.inventoryMu.Unlock()
 	if s.managedInstances == nil {
-		s.managedInstances = make(map[int64]map[string]struct{})
+		s.managedInstances = make(map[int64]map[string]string)
 	}
 	if p.Type == "initial" && p.Instance.Type == "" {
-		s.managedInstances[p.EndpointID] = make(map[string]struct{})
+		s.managedInstances[p.EndpointID] = make(map[string]string)
 		return true
 	}
 	if p.Instance.ID == "" || (p.Instance.Type != "portal" && p.Instance.Type != "egress") {
@@ -511,7 +511,7 @@ func (s *Service) observeManagedInstance(p SSEResp) bool {
 	}
 	instances := s.managedInstances[p.EndpointID]
 	if instances == nil {
-		instances = make(map[string]struct{})
+		instances = make(map[string]string)
 		s.managedInstances[p.EndpointID] = instances
 	}
 	_, exists := instances[p.Instance.ID]
@@ -519,7 +519,7 @@ func (s *Service) observeManagedInstance(p SSEResp) bool {
 		delete(instances, p.Instance.ID)
 		return exists
 	}
-	instances[p.Instance.ID] = struct{}{}
+	instances[p.Instance.ID] = p.Instance.Type
 	return !exists
 }
 
@@ -527,7 +527,14 @@ func (s *Service) observeManagedInstance(p SSEResp) bool {
 func (s *Service) updateEndpointTunnelCount(endpointID int64) {
 	s.inventoryMu.RLock()
 	instances, tracked := s.managedInstances[endpointID]
-	count := int64(len(instances))
+	var count, egressCount int64
+	for _, role := range instances {
+		if role == "egress" {
+			egressCount++
+		} else {
+			count++
+		}
+	}
 	s.inventoryMu.RUnlock()
 	if !tracked {
 		if err := s.db.Model(&models.Tunnel{}).Where("endpoint_id = ? AND type = ?", endpointID, models.TunnelTypePortal).Count(&count).Error; err != nil {
@@ -537,7 +544,7 @@ func (s *Service) updateEndpointTunnelCount(endpointID int64) {
 
 	if err := s.db.Model(&models.Endpoint{}).
 		Where("id = ?", endpointID).
-		Update("tunnel_count", count).Error; err != nil {
+		Updates(map[string]interface{}{"tunnel_count": count, "egress_count": egressCount}).Error; err != nil {
 		log.Errorf("[Master-%d] 更新端点隧道计数失败: %v", endpointID, err)
 		return
 	}

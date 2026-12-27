@@ -75,7 +75,7 @@ func TestEndpointInventoryIncludesEgressWithoutPersistingAsPortal(t *testing.T) 
 	send("initial", "egress", "exit-1")
 	send("update", "egress", "exit-1")
 	db.First(&ep, ep.ID)
-	if ep.TunnelCount != 1 {
+	if ep.TunnelCount+ep.EgressCount != 1 {
 		t.Fatalf("Egress count = %d", ep.TunnelCount)
 	}
 	var count int64
@@ -85,19 +85,19 @@ func TestEndpointInventoryIncludesEgressWithoutPersistingAsPortal(t *testing.T) 
 	}
 	service.ProcessEvent(portalEvent("initial", ep.ID, "portal-1", "portal://0123456789abcdef0123456789abcdef@*:2077?tls=1"))
 	db.First(&ep, ep.ID)
-	if ep.TunnelCount != 2 {
+	if ep.TunnelCount+ep.EgressCount != 2 {
 		t.Fatal("Portal and Egress were not both counted")
 	}
 	send("create", "egress", "exit-2")
 	send("delete", "egress", "exit-1")
 	db.First(&ep, ep.ID)
-	if ep.TunnelCount != 2 {
+	if ep.TunnelCount+ep.EgressCount != 2 {
 		t.Fatalf("delete count = %d", ep.TunnelCount)
 	}
 	send("initial", "", "")
 	send("initial", "egress", "exit-3")
 	db.First(&ep, ep.ID)
-	if ep.TunnelCount != 1 {
+	if ep.TunnelCount+ep.EgressCount != 1 {
 		t.Fatal("stale Egress survived a new snapshot")
 	}
 }
