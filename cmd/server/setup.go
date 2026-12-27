@@ -31,6 +31,21 @@ type setupState struct {
 	done atomic.Bool
 }
 
+// setupAPIGuard allows bootstrap discovery before a database exists, while
+// keeping all operational APIs unavailable until initialization completes.
+func setupAPIGuard(c *gin.Context) {
+	p := c.Request.URL.Path
+	bootstrap := strings.HasPrefix(p, "/api/setup/") || (p == "/api/management" && c.Request.Method == http.MethodGet)
+	if strings.HasPrefix(p, "/api/") && !bootstrap {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+			"error":       "setup_required",
+			"description": "请先完成数据库初始化(/setup)",
+		})
+		return
+	}
+	c.Next()
+}
+
 // runSetupMode 启动一个最小化 HTTP 服务,只挂 /api/setup/* 和静态资源。
 // SSE/WS/scheduler/auth 业务路由完全不挂。
 // 用户提交一条龙后,该函数会触发优雅关闭让外部 supervisor 重启。
@@ -41,20 +56,7 @@ func runSetupMode(port, certFile, keyFile string) {
 
 	// 拦截非 setup 的 /api/* 请求,提前返回 503 setup_required。
 	// 必须在路由匹配之前介入,所以走全局 middleware。
-	r.Use(func(c *gin.Context) {
-		p := c.Request.URL.Path
-		const apiPrefix = "/api/"
-		const setupPrefix = "/api/setup/"
-		if len(p) >= len(apiPrefix) && p[:len(apiPrefix)] == apiPrefix &&
-			!(len(p) >= len(setupPrefix) && p[:len(setupPrefix)] == setupPrefix) {
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-				"error":       "setup_required",
-				"description": "请先完成数据库初始化(/setup)",
-			})
-			return
-		}
-		c.Next()
-	})
+	r.Use(setupAPIGuard)
 
 	state := &setupState{}
 
