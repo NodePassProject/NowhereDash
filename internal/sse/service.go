@@ -21,6 +21,8 @@ import (
 
 // Service SSE服务
 type Service struct {
+	inventoryMu      sync.RWMutex
+	managedInstances map[int64]map[string]struct{}
 	// 客户端管理
 	clients    map[string]*Client            // 全局客户端
 	tunnelSubs map[string]map[string]*Client // 隧道订阅者
@@ -181,6 +183,9 @@ func (s *Service) UnsubscribeFromTunnel(clientID, tunnelID string) {
 
 // ProcessEvent 处理SSE事件
 func (s *Service) ProcessEvent(payload SSEResp) {
+	if s.observeManagedInstance(payload) {
+		s.updateEndpointTunnelCount(payload.EndpointID)
+	}
 	if payload.Instance.Type == string(models.TunnelTypePortal) && payload.Instance.ID != "" &&
 		(payload.Type == "initial" || payload.Type == "create" || payload.Type == "update" || payload.Type == "delete") {
 		err := endpointtraffic.Observe(s.db, models.EndpointTrafficCursor{
@@ -486,15 +491,50 @@ func (s *Service) fetchAndUpdateEndpointInfo(endpointID int64) {
 	}
 }
 
+// OpenCtrl starts each snapshot with an empty initial event. Track both managed
+// roles without inserting Egress into the Portal persistence/subscription table.
+func (s *Service) observeManagedInstance(p SSEResp) bool {
+	s.inventoryMu.Lock()
+	defer s.inventoryMu.Unlock()
+	if s.managedInstances == nil {
+		s.managedInstances = make(map[int64]map[string]struct{})
+	}
+	if p.Type == "initial" && p.Instance.Type == "" {
+		s.managedInstances[p.EndpointID] = make(map[string]struct{})
+		return true
+	}
+	if p.Instance.ID == "" || (p.Instance.Type != "portal" && p.Instance.Type != "egress") {
+		return false
+	}
+	if p.Type != "initial" && p.Type != "create" && p.Type != "update" && p.Type != "delete" {
+		return false
+	}
+	instances := s.managedInstances[p.EndpointID]
+	if instances == nil {
+		instances = make(map[string]struct{})
+		s.managedInstances[p.EndpointID] = instances
+	}
+	_, exists := instances[p.Instance.ID]
+	if p.Type == "delete" {
+		delete(instances, p.Instance.ID)
+		return exists
+	}
+	instances[p.Instance.ID] = struct{}{}
+	return !exists
+}
+
 // updateEndpointTunnelCount 更新端点的隧道计数
 func (s *Service) updateEndpointTunnelCount(endpointID int64) {
-	var count int64
-	if err := s.db.Model(&models.Tunnel{}).
-		Where("endpoint_id = ? AND type = ?", endpointID, models.TunnelTypePortal).
-		Count(&count).Error; err != nil {
-		log.Errorf("[Master-%d] 统计端点隧道数量失败: %v", endpointID, err)
-		return
+	s.inventoryMu.RLock()
+	instances, tracked := s.managedInstances[endpointID]
+	count := int64(len(instances))
+	s.inventoryMu.RUnlock()
+	if !tracked {
+		if err := s.db.Model(&models.Tunnel{}).Where("endpoint_id = ? AND type = ?", endpointID, models.TunnelTypePortal).Count(&count).Error; err != nil {
+			return
+		}
 	}
+
 	if err := s.db.Model(&models.Endpoint{}).
 		Where("id = ?", endpointID).
 		Update("tunnel_count", count).Error; err != nil {

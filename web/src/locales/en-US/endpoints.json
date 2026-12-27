@@ -39,7 +39,7 @@
       "tunnels": "Tunnel Count",
       "actions": "Actions"
     },
-    "instances": "{{count}} tunnels",
+    "instances": "{{count}} instances",
     "instancesBracket": "[{{count}} tunnels]",
     "instancesCount": "{{count}}",
     "noInstances": "0 tunnels",

@@ -38,7 +38,7 @@
       "tunnels": "隧道数量",
       "actions": "操作"
     },
-    "instances": "{{count}} 个隧道",
+    "instances": "{{count}} 个实例",
     "instancesBracket": "[{{count}}隧道]",
     "instancesCount": "{{count}} 个",
     "noInstances": "0 个隧道",

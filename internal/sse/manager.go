@@ -286,31 +286,19 @@ func (m *Manager) ConnectEndpoint(endpointID int64, url, apiPath, apiKey string)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// 如果已存在连接，先关闭
-	if conn, exists := m.connections[endpointID]; exists {
-		log.Infof("[Master-%d#SSE]已存在连接，先关闭", endpointID)
-		conn.Cancel()
-		conn.URL = url
-		conn.APIPath = apiPath
-		conn.APIKey = apiKey
-		conn.SetConnected(false)
-	} else {
-		// 创建新的连接对象
-		m.connections[endpointID] = &EndpointConnection{
-			EndpointID: endpointID,
-			URL:        url,
-			APIPath:    apiPath,
-			APIKey:     apiKey,
-			Client: &http.Client{
-				Transport: &http.Transport{
-					TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-					DialContext:     agent.DefaultHub.DialContext,
-				},
-			},
-		}
+	// Each attempt owns its state: a canceled listener must never modify the
+	// replacement connection's flags or credentials.
+	if previous := m.connections[endpointID]; previous != nil {
+		previous.Cancel()
 	}
-
-	conn := m.connections[endpointID]
+	conn := &EndpointConnection{
+		EndpointID: endpointID, URL: url, APIPath: apiPath, APIKey: apiKey,
+		Client: &http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext:     agent.DefaultHub.DialContext,
+		}},
+	}
+	m.connections[endpointID] = conn
 
 	// 创建新的上下文
 	ctx, cancel := context.WithCancel(m.daemonCtx)
@@ -350,8 +338,20 @@ func (m *Manager) DisconnectEndpoint(endpointID int64) {
 	}
 }
 
+// withCurrentConnection serializes status writes with replacing/disconnecting
+// listeners. Canceled or superseded generations cannot overwrite current state.
+func (m *Manager) withCurrentConnection(ctx context.Context, conn *EndpointConnection, update func()) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if ctx.Err() == nil && m.connections[conn.EndpointID] == conn {
+		update()
+	}
+}
+
 // listenSSE 使用 r3labs/sse 监听端点
 func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	sseURL := fmt.Sprintf("%s%s/events", conn.URL, conn.APIPath)
 	log.Infof("[Master-%d#SSE]开始监听", conn.EndpointID)
 
@@ -370,7 +370,7 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 
 	// 在独立 goroutine 中订阅；SubscribeChanRawWithContext 会阻塞直至 ctx.Done()
 	go func() {
-		if err := client.SubscribeChanRawWithContext(ctx, events); err != nil {
+		if err := client.SubscribeChanRawWithContext(ctx, events); err != nil && ctx.Err() == nil {
 			log.Errorf("[Master-%d#SSE]订阅失败 %v", conn.EndpointID, err)
 			// 订阅失败时才标记为断开
 			conn.SetConnected(false)
@@ -378,7 +378,7 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 				log.Infof("[Master-%d#SSE]订阅失败，将由守护进程重连", conn.EndpointID)
 				// 重置最后连接尝试时间，让守护进程可以立即重连
 				conn.ResetLastConnectAttempt()
-				m.markEndpointFail(conn.EndpointID)
+				m.withCurrentConnection(ctx, conn, func() { m.markEndpointFail(conn.EndpointID) })
 			}
 		}
 	}()
@@ -406,7 +406,7 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 				log.Warnf("[Master-%d#SSE]连接超时，未能在规定时间内建立连接", conn.EndpointID)
 				conn.SetConnected(false)
 				if !conn.IsManuallyDisconnected() {
-					m.markEndpointFail(conn.EndpointID)
+					m.withCurrentConnection(ctx, conn, func() { m.markEndpointFail(conn.EndpointID) })
 					conn.ResetLastConnectAttempt()
 				}
 				return
@@ -425,7 +425,7 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 								conn.EndpointID, idleDuration.Round(time.Second))
 							conn.SetConnected(false)
 							if !conn.IsManuallyDisconnected() {
-								m.markEndpointFail(conn.EndpointID)
+								m.withCurrentConnection(ctx, conn, func() { m.markEndpointFail(conn.EndpointID) })
 								conn.ResetLastConnectAttempt()
 							}
 							return
@@ -440,6 +440,9 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 				}
 			}
 		case ev, ok := <-events:
+			if ctx.Err() != nil {
+				return
+			}
 			if !ok {
 				// 事件通道关闭，这是真正的连接断开
 				log.Warnf("[Master-%d#SSE]事件通道已关闭", conn.EndpointID)
@@ -449,7 +452,7 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 					log.Infof("[Master-%d#SSE]连接意外断开，将由守护进程重连", conn.EndpointID)
 					// 重置最后连接尝试时间，让守护进程可以立即重连
 					conn.ResetLastConnectAttempt()
-					m.markEndpointFail(conn.EndpointID)
+					m.withCurrentConnection(ctx, conn, func() { m.markEndpointFail(conn.EndpointID) })
 				}
 				return
 			}
@@ -461,7 +464,7 @@ func (m *Manager) listenSSE(ctx context.Context, conn *EndpointConnection) {
 			if !connectionEstablished {
 				connectionEstablished = true
 				conn.SetConnected(true)
-				m.markEndpointOnline(conn.EndpointID)
+				m.withCurrentConnection(ctx, conn, func() { m.markEndpointOnline(conn.EndpointID) })
 				log.Infof("[Master-%d#SSE]连接已建立，接收到首个事件", conn.EndpointID)
 				// 停止超时计时器
 				connectionTimeout.Stop()
