@@ -144,6 +144,6 @@ func (h *EndpointRegistrationHandler) HandleRegisterEndpoint(c *gin.Context) {
 		"agentId":        created.AgentID,
 		"agentToken":     agentToken,
 		"connectionMode": created.ConnectionMode,
-		"certificate":    agent.CertificateConfig{Provider: created.CertificateProvider, Domain: created.CertificateDomain, Email: created.ACMEEmail},
+		"certificate":    createReq.Certificate,
 	})
 }

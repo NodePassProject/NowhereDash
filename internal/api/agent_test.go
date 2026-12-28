@@ -187,7 +187,7 @@ func TestAgentReverseHTTPStreamingAndMaintenance(t *testing.T) {
 func TestAgentRegistrationBindsCertificateChoices(t *testing.T) {
 	database := openEndpointRegistrationTestDB(t)
 	store := endpoint.NewRegistrationTokenStore(time.Minute)
-	certificate := agent.CertificateConfig{Provider: "certbot", Domain: "portal.example.com", Email: "ops@example.com"}
+	certificate := agent.CertificateConfig{Provider: "certbot", Domain: "portal.example.com", Email: "ops@example.com", AgreeTOS: true}
 	token, _, err := store.IssueWithOptions("certbot-edge", "agent", certificate)
 	if err != nil {
 		t.Fatal(err)
@@ -205,6 +205,16 @@ func TestAgentRegistrationBindsCertificateChoices(t *testing.T) {
 	}
 	if saved.CertificateDomain != certificate.Domain || saved.ACMEEmail != certificate.Email || saved.CertificateProvider != "certbot" {
 		t.Fatal("installer overrode authenticated certificate selection")
+	}
+	var registered struct {
+		Certificate agent.CertificateConfig `json:"certificate"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &registered); err != nil || !registered.Certificate.AgreeTOS {
+		t.Fatal("installer did not receive the authenticated ACME consent")
+	}
+	certificate.AgreeTOS = false
+	if _, _, err = store.IssueWithOptions("no-consent", "agent", certificate); err == nil {
+		t.Fatal("Certbot registration accepted missing ACME consent")
 	}
 	if _, _, err = store.IssueWithOptions("invalid", "direct", certificate); err == nil {
 		t.Fatal("direct mode accepted Certbot")

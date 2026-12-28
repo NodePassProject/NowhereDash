@@ -38,6 +38,7 @@ jobs:
           go test ./...
           bash scripts/tests/install_test.sh
           bash scripts/tests/agent_install_test.sh
+          bash scripts/tests/https_install_test.sh
           bash scripts/tests/existing_nowhere_test.sh
           node --test web/tests/*.test.mjs
       - name: Publish dashboard and standalone Agent

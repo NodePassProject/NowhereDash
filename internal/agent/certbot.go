@@ -31,7 +31,10 @@ func RunCertbot(ctx context.Context, c Config, renew bool) error {
 		return err
 	}
 	name := "nowheredash-" + c.Certificate.Domain
-	args := []string{"certonly", "--standalone", "--non-interactive", "--agree-tos", "--email", c.Certificate.Email, "--cert-name", name, "-d", c.Certificate.Domain, "--keep-until-expiring"}
+	args := []string{"certonly", "--standalone", "--non-interactive", "--email", c.Certificate.Email, "--cert-name", name, "-d", c.Certificate.Domain, "--keep-until-expiring"}
+	if c.Certificate.AgreeTOS {
+		args = append(args, "--agree-tos")
+	}
 	if renew {
 		args = []string{"renew", "--non-interactive", "--cert-name", name}
 	}

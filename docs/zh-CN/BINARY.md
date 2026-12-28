@@ -167,6 +167,37 @@ sudo /tmp/nowheredash-install.sh install dash --port 4000
 
 安装后访问输出的地址，通过 Web 初始化向导配置数据库和管理员。
 
+### 自动配置 HTTPS 与续期
+
+将 `dash.example.com` 的 A/AAAA 记录指向面板服务器（不要保留指向其他服务器的 AAAA）。使用 HTTP-01 时，公网 80 端口必须可达且空闲；Cloudflare 可使用“仅 DNS”。在确认服务条款后运行：
+
+```bash
+sudo bash /tmp/nowheredash-install.sh install dash --yes \
+  --dash-domain dash.example.com \
+  --dash-acme-email ops@example.com \
+  --agree-acme-tos
+```
+
+已有 HTTP 面板将 `install` 改为 `update` 即可。默认启用原生 HTTPS 443；自定义端口可用 `--port`。脚本自动安装 Certbot、签发正式证书、设置私钥权限和专用 systemd 续期 timer，无需编辑配置。以后普通 `nowheredash-ctl update` 保留域名、邮箱和 HTTPS 设置。可使用 `systemctl status nowheredash-certbot.timer` 查看调度。
+
+timer 每天两次检查证书，开机后补检；成功续期时校验域名、有效期和密钥配对，再部署并重启 Dash。验证失败保留旧证书。续期演练：
+
+```bash
+sudo certbot renew --cert-name nowheredash-panel-dash.example.com --dry-run --no-random-sleep-on-renew
+```
+
+不要对正常证书反复强制续期，以免触发 CA 频率限制。`--dry-run` 使用测试 CA 验证续期流程，不代表已切换生产证书。
+
+### 面板生成 Agent 引导命令
+
+从 HTTPS 面板打开“节点管理 → 节点脚本 → 引导添加”，选择主动 Agent 和 Certbot，填写**节点本身**的域名、ACME 邮箱并确认条款。面板会生成与当前 Release 绑定的安装命令和一次性注册令牌；HTTP 面板中也可先复制 HTTPS 配置命令。
+
+节点脚本会安装 OpenCtrl、轻量 Agent 和 Certbot，自动注册、上报实际公网地址，并在安装阶段申请证书。OpenCtrl 始终只监听 `127.0.0.1`，Agent 通过面板的公网 HTTPS 主动连接，无需 SSH 转发。每台签发节点的 DNS 都需指向该节点，公网 80 端口可达且空闲。
+
+Agent 开机保活，启动时及每 12 小时检查续期；失败后 5 分钟重试。证书与私钥留在节点，面板只接收路径、有效期和状态。Portal 创建时选择已部署证书即可使用 `tls=2`；续期后 Agent 原子更新受管证书并重启正在使用该证书的 Portal。业务连接使用受信任 CA 与正确 SNI，避免固定旧指纹导致续期后断连。
+
+Certbot 为每个组件使用独立 lineage：Dash 为 `nowheredash-panel-域名`，节点为 `nowheredash-域名`。专用 Dash timer 不会禁用系统原有 Certbot timer，也不会修改其他服务的证书。
+
 使用已有 PEM 证书启用 Dash 内置 HTTPS：
 
 ```bash
@@ -184,7 +215,7 @@ sudo /tmp/nowheredash-install.sh install dash \
 ```bash
 sudo /tmp/nowheredash-install.sh install dash --stable
 sudo /tmp/nowheredash-install.sh install dash --beta
-sudo /tmp/nowheredash-install.sh install dash --version v4.0.6
+sudo /tmp/nowheredash-install.sh install dash --version v1.1.5
 ```
 
 ## 同机安装全部组件

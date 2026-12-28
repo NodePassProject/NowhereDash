@@ -19,6 +19,7 @@ type CertificateConfig struct {
 	Domain   string `json:"domain,omitempty"`
 	Email    string `json:"email,omitempty"`
 	Staging  bool   `json:"staging,omitempty"`
+	AgreeTOS bool   `json:"agreeTos,omitempty"`
 }
 
 var domainPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)

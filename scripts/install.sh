@@ -99,6 +99,11 @@ DASH_VERSION_SET=0
 DASH_HTTPS_SET=0
 DASH_CERT_SET=0
 DASH_KEY_SET=0
+DASH_DOMAIN=""
+DASH_ACME_EMAIL=""
+DASH_DOMAIN_SET=0
+DASH_ACME_EMAIL_SET=0
+ACME_AGREE_TOS=0
 
 NODE_LISTEN_HOST="0.0.0.0"
 NODE_PUBLIC_HOST=""
@@ -210,6 +215,9 @@ NowhereDash 选项:
   --http                       禁用 Dash 内置 HTTPS
   --cert PATH                  Dash 证书路径
   --key PATH                   Dash 私钥路径
+  --dash-domain DOMAIN         自动签发 Dash HTTPS 证书（默认端口 443）
+  --dash-acme-email EMAIL      Dash 证书联系邮箱，自动安装 Certbot 与续期服务
+  --agree-acme-tos             明确同意 Let's Encrypt 服务条款（自动签发必需）
 
 Nowhere 节点选项（自动安装 OpenCtrl）:
   --openctrl-listen HOST       OpenCtrl 监听地址，默认 0.0.0.0
@@ -341,6 +349,12 @@ parse_args() {
                 DASH_HTTPS_SET=1
                 shift
                 ;;
+            --dash-domain)
+                require_value "$1" "$#"; DASH_DOMAIN="$2"; DASH_DOMAIN_SET=1; shift 2 ;;
+            --dash-acme-email)
+                require_value "$1" "$#"; DASH_ACME_EMAIL="$2"; DASH_ACME_EMAIL_SET=1; shift 2 ;;
+            --agree-acme-tos)
+                ACME_AGREE_TOS=1; shift ;;
             --http)
                 DASH_ENABLE_HTTPS="false"
                 DASH_HTTPS_SET=1
@@ -454,6 +468,13 @@ parse_args() {
     if [[ -z "$TARGET" ]]; then
         TARGET="dash"
     fi
+    if [[ "$DASH_DOMAIN_SET" -eq 1 ]]; then
+        [[ "$TARGET" != "nowhere" ]] || die "--dash-domain 仅适用于 Dash。"
+        [[ "$DASH_HTTPS_SET" -eq 0 || "$DASH_ENABLE_HTTPS" == "true" ]] || die "--http 不能与 --dash-domain 同时使用。"
+        [[ "$DASH_CERT_SET" -eq 0 && "$DASH_KEY_SET" -eq 0 ]] || die "自动签发不能同时指定已有 PEM。"
+        DASH_ENABLE_HTTPS=true; DASH_HTTPS_SET=1
+        if [[ "$DASH_PORT_SET" -eq 0 ]]; then DASH_PORT=443; DASH_PORT_SET=1; fi
+    fi
     if [[ "$DASH_CERT_SET" -eq 1 || "$DASH_KEY_SET" -eq 1 ]]; then
         if [[ "$DASH_HTTPS_SET" -eq 0 ]]; then
             DASH_ENABLE_HTTPS="true"
@@ -497,8 +518,8 @@ parse_args() {
     fi
     if [[ "$CERTIFICATE_PROVIDER" == "certbot" ]]; then
         [[ "$CONNECTION_MODE" == "agent" ]] || die "Certbot 需要 Agent 模式。"
-        [[ "$CERTIFICATE_DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z0-9-]+$ ]] || die "请填写有效的小写证书域名。"
-        [[ "$ACME_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "请填写有效 ACME 联系邮箱。"
+        validate_acme_settings "$CERTIFICATE_DOMAIN" "$ACME_EMAIL"
+        [[ "$ACME_AGREE_TOS" -eq 1 ]] || die "Certbot 自动签发需 --agree-acme-tos 确认 Let's Encrypt 服务条款。"
     fi
 }
 
@@ -1200,6 +1221,15 @@ load_dash_config() {
     fi
     local value https_value=""
     [[ -f "$DASH_CONFIG" ]] || return 0
+    if [[ "$DASH_DOMAIN_SET" -eq 0 && "$DASH_HTTPS_SET" -eq 0 && "$DASH_CERT_SET" -eq 0 && "$DASH_KEY_SET" -eq 0 ]]; then
+        DASH_DOMAIN=$(config_get "$DASH_CONFIG" ACME_DOMAIN)
+    fi
+    if [[ "$DASH_ACME_EMAIL_SET" -eq 0 ]]; then
+        DASH_ACME_EMAIL=$(config_get "$DASH_CONFIG" ACME_EMAIL)
+    fi
+    if [[ -n "$DASH_DOMAIN" && "$(config_get "$DASH_CONFIG" ACME_AGREE_TOS)" == "true" ]]; then
+        ACME_AGREE_TOS=1
+    fi
     if [[ "$DASH_LISTEN_SET" -eq 0 ]]; then
         value=$(config_get "$DASH_CONFIG" LISTEN_HOST)
         [[ -z "$value" ]] || DASH_LISTEN_HOST="$value"
@@ -1249,10 +1279,20 @@ configure_dash_interactive() {
     choice=$(prompt_value "Dash 是否直接启用 HTTPS [y/N]" "$https_default")
     if [[ "$choice" =~ ^[Yy] ]]; then
         DASH_ENABLE_HTTPS="true"
-        DASH_CERT_PATH=$(prompt_value "Dash 证书路径" "$DASH_CERT_PATH")
-        DASH_KEY_PATH=$(prompt_value "Dash 私钥路径" "$DASH_KEY_PATH")
+        choice=$(prompt_value "证书来源 [1=已有 PEM, 2=Certbot 自动签发/续期]" "$([[ -n "$DASH_DOMAIN" ]] && printf 2 || printf 1)")
+        if [[ "$choice" == "2" ]]; then
+            DASH_DOMAIN=$(prompt_value "Dash 域名（DNS 指向本机，公网 80 可达）" "$DASH_DOMAIN")
+            DASH_ACME_EMAIL=$(prompt_value "ACME 联系邮箱" "$DASH_ACME_EMAIL")
+            confirm "同意 Let's Encrypt 服务条款 https://letsencrypt.org/repository/ 吗？" || exit 0
+            ACME_AGREE_TOS=1
+        else
+            DASH_DOMAIN=""
+            DASH_CERT_PATH=$(prompt_value "Dash 证书路径" "$DASH_CERT_PATH")
+            DASH_KEY_PATH=$(prompt_value "Dash 私钥路径" "$DASH_KEY_PATH")
+        fi
     else
         DASH_ENABLE_HTTPS="false"
+        DASH_DOMAIN=""
     fi
 
     printf '\nDash 配置:\n'
@@ -1269,6 +1309,12 @@ validate_dash_config() {
         validate_version "$DASH_REQUESTED_VERSION" || die "无效 Dash 版本: $DASH_REQUESTED_VERSION"
     fi
     if [[ "$DASH_ENABLE_HTTPS" == "true" ]]; then
+        if [[ -n "$DASH_DOMAIN" ]]; then
+            [[ "$PLATFORM" == "Linux" ]] || die "Dash Certbot 需要 Linux systemd。"
+            validate_acme_settings "$DASH_DOMAIN" "$DASH_ACME_EMAIL"
+            [[ "$ACME_AGREE_TOS" -eq 1 ]] || die "自动签发需 --agree-acme-tos 确认 Let's Encrypt 服务条款。"
+            return
+        fi
         [[ "$DASH_CERT_PATH" != *$'\n'* && "$DASH_CERT_PATH" != *$'\r'* ]] || die "Dash 证书路径包含非法字符。"
         [[ "$DASH_KEY_PATH" != *$'\n'* && "$DASH_KEY_PATH" != *$'\r'* ]] || die "Dash 私钥路径包含非法字符。"
         [[ -f "$DASH_CERT_PATH" ]] || die "Dash 证书不存在: $DASH_CERT_PATH"
@@ -1328,6 +1374,9 @@ DB_PATH=$DASH_INSTALL_DIR/db/database.db
 ENABLE_HTTPS=$DASH_ENABLE_HTTPS
 TLS_CERT=$([[ "$DASH_ENABLE_HTTPS" == "true" ]] && printf '%s' "$DASH_CERT_PATH")
 TLS_KEY=$([[ "$DASH_ENABLE_HTTPS" == "true" ]] && printf '%s' "$DASH_KEY_PATH")
+ACME_DOMAIN=$DASH_DOMAIN
+ACME_EMAIL=$DASH_ACME_EMAIL
+ACME_AGREE_TOS=$([[ "$ACME_AGREE_TOS" -eq 1 ]] && printf true || printf false)
 GITHUB_PROXY=$GITHUB_PROXY
 MANAGEMENT_MODE=$MANAGEMENT_MODE
 EOF
@@ -1488,7 +1537,9 @@ probe_dash() {
     local i
     [[ "$DASH_ENABLE_HTTPS" == "true" ]] && scheme="https"
     for ((i = 0; i < 20; i++)); do
-        if curl --noproxy '*' -kfsS --max-time 3 "$scheme://127.0.0.1:$DASH_PORT/" >/dev/null 2>&1; then
+        if [[ -n "$DASH_DOMAIN" ]]; then
+            if curl --noproxy '*' -fsS --max-time 3 --resolve "$DASH_DOMAIN:$DASH_PORT:127.0.0.1" "https://$DASH_DOMAIN:$DASH_PORT/" >/dev/null 2>&1; then return 0; fi
+        elif curl --noproxy '*' -kfsS --max-time 3 "$scheme://127.0.0.1:$DASH_PORT/" >/dev/null 2>&1; then
             return 0
         fi
         sleep 1
@@ -1500,7 +1551,7 @@ show_dash_result() {
     local scheme="http"
     local host
     [[ "$DASH_ENABLE_HTTPS" == "true" ]] && scheme="https"
-    host=$(detect_public_host)
+    host="${DASH_DOMAIN:-$(detect_public_host)}"
     host=$(format_url_host "$host")
     cat <<EOF
 
@@ -1544,6 +1595,7 @@ install_dash() {
     fi
 
     setup_dash_directories
+    prepare_dash_acme
     install_dash_certificates
     write_dash_config "$resolved"
     write_dash_service
@@ -1569,6 +1621,7 @@ install_dash() {
     fi
 
     open_firewall_port "$DASH_PORT"
+    configure_dash_renewal
     log_success "NowhereDash $resolved 已启动。"
     show_dash_result
 }
@@ -2132,9 +2185,19 @@ EOF
     install -m 0600 -o root -g "$ADMIN_GROUP" "$key_temp" "$NODE_API_KEY_FILE"
 }
 
-install_certbot_dependency() {
-    [[ "$CERTIFICATE_PROVIDER" == "certbot" ]] || return 0
-    [[ "$PLATFORM" == "Linux" ]] || die "Certbot Agent 安装目前仅支持 Linux。"
+validate_acme_settings() {
+    local domain="$1" email="$2" label
+    [[ ${#domain} -le 253 && "$domain" == *.* && "$domain" != *..* ]] || die "请填写有效的小写证书域名。"
+    local labels
+    IFS='.' read -r -a labels <<<"$domain"
+    for label in "${labels[@]}"; do
+        [[ ${#label} -le 63 && "$label" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || die "请填写有效的小写证书域名。"
+    done
+    [[ "$domain" != *. && "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "请填写有效 ACME 联系邮箱。"
+}
+
+ensure_certbot_dependency() {
+    [[ "$PLATFORM" == "Linux" ]] || die "Certbot 安装目前仅支持 Linux。"
     if ! command -v certbot >/dev/null 2>&1; then
         log_info "安装 Certbot（由节点安装脚本管理依赖）。"
         if command -v apt-get >/dev/null 2>&1; then
@@ -2149,6 +2212,109 @@ install_certbot_dependency() {
         fi
     fi
     command -v certbot >/dev/null 2>&1 || die "Certbot 安装失败。"
+    if ! command -v openssl >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y openssl
+        elif command -v dnf >/dev/null 2>&1; then dnf install -y openssl
+        elif command -v yum >/dev/null 2>&1; then yum install -y openssl
+        fi
+        command -v openssl >/dev/null 2>&1 || die "缺少证书校验工具 openssl。"
+    fi
+}
+
+install_certbot_dependency() {
+    [[ "$CERTIFICATE_PROVIDER" == "certbot" ]] || return 0
+    ensure_certbot_dependency
+}
+
+write_dash_certificate_hook() {
+    # Every Certbot renewal source (including a distro timer) runs this hook.
+    # Persist no private key or ACME credentials in generated commands or units.
+    printf '#!/usr/bin/env bash\nset -euo pipefail\numask 077\n'
+    printf 'expected=%q\ncertdir=%q\nruntime_group=%q\nservice=%q\ndomain=%q\nconfig=%q\n' \
+        "$DASH_ACME_LINEAGE" "$DASH_INSTALL_DIR/certs" "$DASH_USER" "$DASH_SERVICE" "$DASH_DOMAIN" "$DASH_CONFIG"
+    cat <<'EOF'
+[[ "${RENEWED_LINEAGE:-}" == "$expected" ]] || exit 0
+[[ -f "$config" ]] && grep -Fxq 'ENABLE_HTTPS=true' "$config" && grep -Fxq "ACME_DOMAIN=$domain" "$config" || exit 0
+openssl x509 -in "$expected/fullchain.pem" -noout -checkhost "$domain" >/dev/null
+openssl x509 -in "$expected/fullchain.pem" -noout -checkend 0 >/dev/null
+cert_pub=$(openssl x509 -in "$expected/fullchain.pem" -pubkey -noout | openssl dgst -sha256)
+key_pub=$(openssl pkey -in "$expected/privkey.pem" -pubout | openssl dgst -sha256)
+[[ "$cert_pub" == "$key_pub" ]] || { echo 'Certificate and key do not match' >&2; exit 1; }
+stage=$(mktemp -d "$certdir/.renew-XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+install -m 0644 -o root -g "$runtime_group" "$expected/fullchain.pem" "$stage/server.crt"
+install -m 0640 -o root -g "$runtime_group" "$expected/privkey.pem" "$stage/server.key"
+mv -f "$stage/server.crt" "$certdir/server.crt"
+mv -f "$stage/server.key" "$certdir/server.key"
+if systemctl is-active --quiet "$service"; then systemctl restart "$service"; fi
+EOF
+}
+
+dash_acme_paths() {
+    DASH_ACME_NAME="nowheredash-panel-$DASH_DOMAIN"
+    DASH_ACME_LINEAGE="/etc/letsencrypt/live/$DASH_ACME_NAME"
+    DASH_ACME_HOOK="/etc/letsencrypt/renewal-hooks/deploy/nowheredash-$DASH_SERVICE"
+}
+
+prepare_dash_acme() {
+    [[ -n "$DASH_DOMAIN" && "$DASH_ENABLE_HTTPS" == "true" ]] || return 0
+    ensure_certbot_dependency
+    dash_acme_paths
+    mkdir -p "$(dirname "$DASH_ACME_HOOK")"
+    write_dash_certificate_hook >"$DASH_ACME_HOOK"
+    chmod 0700 "$DASH_ACME_HOOK"
+    open_firewall_port 80
+    log_info "签发 Dash HTTPS 证书；DNS 必须指向本机且公网 80 端口可达、未被其他 Web 服务占用。"
+    certbot certonly --standalone --non-interactive --agree-tos --email "$DASH_ACME_EMAIL" \
+        --cert-name "$DASH_ACME_NAME" -d "$DASH_DOMAIN" --keep-until-expiring \
+        || die "Dash 证书签发失败；请检查 DNS、公网 80 端口与 Certbot 日志。"
+    DASH_CERT_PATH="$DASH_ACME_LINEAGE/fullchain.pem"
+    DASH_KEY_PATH="$DASH_ACME_LINEAGE/privkey.pem"
+}
+
+configure_dash_renewal() {
+    local base="$(dirname "$DASH_UNIT")/$DASH_SERVICE-certbot"
+    if [[ -z "$DASH_DOMAIN" || "$DASH_ENABLE_HTTPS" != "true" ]]; then
+        if [[ -f "$base.timer" ]]; then systemctl disable --now "$DASH_SERVICE-certbot.timer"; fi
+        rm -f "$base.timer" "$base.service"
+        # Remove only this installation's hook; retain certificates and accounts.
+        rm -f "/etc/letsencrypt/renewal-hooks/deploy/nowheredash-$DASH_SERVICE"
+        systemctl daemon-reload
+        return 0
+    fi
+    dash_acme_paths
+    local certbot_path
+    certbot_path=$(command -v certbot)
+    cat >"$base.service" <<EOF
+[Unit]
+Description=Renew $DASH_SERVICE HTTPS certificate
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart="$certbot_path" renew --non-interactive --no-random-sleep-on-renew --cert-name $DASH_ACME_NAME
+TimeoutStartSec=20min
+UMask=0077
+EOF
+    cat >"$base.timer" <<EOF
+[Unit]
+Description=Check $DASH_SERVICE HTTPS certificate twice daily
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*-*-* 00,12:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 0644 "$base.service" "$base.timer"
+    systemctl daemon-reload
+    systemctl enable --now "$DASH_SERVICE-certbot.timer"
+    log_success "Dash HTTPS 自动续期已配置；成功签发后校验证书并重启面板。"
 }
 
 stage_node_agent() {
@@ -2630,6 +2796,8 @@ uninstall_dash() {
     [[ -f "$DASH_USER_MARKER" ]] && remove_user=1
     port=$(config_get "$DASH_CONFIG" PORT)
     systemctl disable --now "$DASH_SERVICE" >/dev/null 2>&1 || true
+    DASH_DOMAIN=""
+    configure_dash_renewal
     rm -f "$DASH_UNIT" "$DASH_CTL" "$BIN_LINK_DIR/nowheredash"
     rm -f "$DASH_BINARY" "$DASH_BINARY.new" "$DASH_BINARY.previous"
     remove_firewall_port "$port"

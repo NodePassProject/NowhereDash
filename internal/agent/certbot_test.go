@@ -99,13 +99,13 @@ func TestCertbotArgumentsAndInputValidation(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+capture+"'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	c := Config{CertbotPath: binary, Certificate: CertificateConfig{Provider: "certbot", Domain: "portal.example.com", Email: "ops@example.com"}}
+	c := Config{CertbotPath: binary, Certificate: CertificateConfig{Provider: "certbot", Domain: "portal.example.com", Email: "ops@example.com", AgreeTOS: true}}
 	if err := RunCertbot(context.Background(), c, false); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(capture)
 	args := string(b)
-	for _, value := range []string{"certonly\n", "--standalone\n", "--email\nops@example.com\n", "--cert-name\nnowheredash-portal.example.com\n"} {
+	for _, value := range []string{"certonly\n", "--standalone\n", "--agree-tos\n", "--email\nops@example.com\n", "--cert-name\nnowheredash-portal.example.com\n"} {
 		if !strings.Contains(args, value) {
 			t.Fatalf("missing argument %q", value)
 		}
@@ -116,6 +116,16 @@ func TestCertbotArgumentsAndInputValidation(t *testing.T) {
 	b, _ = os.ReadFile(capture)
 	if !strings.HasPrefix(string(b), "renew\n") {
 		t.Fatal("renew did not select existing lineage")
+	}
+	// Legacy installed Agents can renew existing accounts without silently
+	// accepting new terms; new installation consent is enforced at registration.
+	c.Certificate.AgreeTOS = false
+	if err := RunCertbot(context.Background(), c, false); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(capture)
+	if strings.Contains(string(b), "--agree-tos") {
+		t.Fatal("accepted terms without recorded consent")
 	}
 	for _, domain := range []string{"--config", "a.example.com;touch /tmp/x", "*.example.com", "a..example.com"} {
 		c.Certificate.Domain = domain

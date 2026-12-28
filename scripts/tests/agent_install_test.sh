@@ -7,6 +7,7 @@ source "$SCRIPT_DIR/install.sh"
 # manager, network, systemd, or real node is touched by these tests.
 parse_args install nowhere --yes --connection-mode agent --certificate-provider certbot \
     --certificate-domain portal.example.com --acme-email ops@example.com \
+    --agree-acme-tos \
     --register-url https://dash.example.com/api/endpoints/register --register-token test-token
 [[ "$NODE_LISTEN_HOST" == "127.0.0.1" && "$NODE_TLS" == "0" ]]
 [[ "$ACME_EMAIL" == "ops@example.com" && "$CERTIFICATE_DOMAIN" == "portal.example.com" ]]

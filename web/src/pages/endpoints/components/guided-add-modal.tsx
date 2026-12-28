@@ -1,5 +1,6 @@
 import {
   Button,
+  Checkbox,
   Input,
   Modal,
   ModalBody,
@@ -19,6 +20,7 @@ import { useTranslation } from "react-i18next";
 
 import { apiFetch } from "@/lib/api-client";
 import { getVersion } from "@/lib/version";
+import { buildDashHTTPSCommand, shellQuote } from "@/lib/install-commands";
 
 const GITHUB_PROXY_PRESETS = [
   "https://ghproxy.com/",
@@ -38,6 +40,7 @@ interface GuidedInstallForm {
   certificateProvider: "manual" | "certd" | "certbot";
   certificateDomain: string;
   acmeEmail: string;
+  agreeTos: boolean;
   certPath: string;
   dashUrl: string;
   keyPath: string;
@@ -79,10 +82,11 @@ function createDefaultName() {
 
 function createDefaultForm(): GuidedInstallForm {
   return {
-    connectionMode: "direct",
-    certificateProvider: "certd",
+    connectionMode: "agent",
+    certificateProvider: "certbot",
     certificateDomain: "",
     acmeEmail: "",
+    agreeTos: false,
     certPath: "",
     dashUrl: typeof window === "undefined" ? "" : window.location.origin,
     keyPath: "",
@@ -92,10 +96,6 @@ function createDefaultForm(): GuidedInstallForm {
     prefix: "api",
     tlsMode: "1",
   };
-}
-
-function shellQuote(value: string) {
-  return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
 function applyGitHubProxy(url: string, proxy: string) {
@@ -129,6 +129,10 @@ export default function GuidedAddModal({
   const [expiresAt, setExpiresAt] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [formError, setFormError] = useState("");
+  const [dashDomain, setDashDomain] = useState("");
+  const [dashEmail, setDashEmail] = useState("");
+  const [dashAgreeTos, setDashAgreeTos] = useState(false);
+  const [dashCommand, setDashCommand] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
@@ -138,6 +142,10 @@ export default function GuidedAddModal({
     setGeneratedCommand("");
     setExpiresAt("");
     setFormError("");
+    setDashDomain("");
+    setDashEmail("");
+    setDashAgreeTos(false);
+    setDashCommand("");
   }, [isOpen]);
 
   const invalidateCommand = () => {
@@ -186,6 +194,11 @@ export default function GuidedAddModal({
       return t("guidedAdd.validation.certificate");
     }
     if (form.certificateProvider === "certbot") {
+      if (!form.agreeTos) {
+        return zh
+          ? "请先确认 Let's Encrypt 服务条款。"
+          : "Accept the Let's Encrypt terms first.";
+      }
       if (
         !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
           form.certificateDomain.trim(),
@@ -265,6 +278,7 @@ export default function GuidedAddModal({
       options.push(
         `--certificate-domain ${shellQuote(form.certificateDomain.trim())}`,
         `--acme-email ${shellQuote(form.acmeEmail.trim())}`,
+        "--agree-acme-tos",
       );
     }
 
@@ -288,7 +302,7 @@ export default function GuidedAddModal({
       .join("\n");
 
     return [
-      `curl -fsSL ${shellQuote(installerUrl)} -o ${shellQuote(installScriptPath)} &&`,
+      `curl --retry 3 -fsSL ${shellQuote(installerUrl)} -o ${shellQuote(installScriptPath)} &&`,
       `sudo bash ${shellQuote(installScriptPath)} install nowhere --yes \\`,
       optionLines,
     ].join("\n");
@@ -318,6 +332,7 @@ export default function GuidedAddModal({
             provider: form.certificateProvider,
             domain: form.certificateDomain.trim(),
             email: form.acmeEmail.trim(),
+            agreeTos: form.agreeTos,
           },
         }),
         headers: { "Content-Type": "application/json" },
@@ -383,6 +398,112 @@ export default function GuidedAddModal({
               {t("guidedAdd.title")}
             </ModalHeader>
             <ModalBody className="gap-4 pb-2">
+              {form.connectionMode === "agent" &&
+                !form.dashUrl.trim().startsWith("https://") && (
+                  <section className="space-y-3 rounded-medium border border-divider p-4">
+                    <h3 className="text-sm font-semibold">
+                      {zh ? "先为面板启用 HTTPS" : "Enable panel HTTPS first"}
+                    </h3>
+                    <p className="text-xs text-default-500">
+                      {zh
+                        ? "在运行 Dash 的服务器执行配置命令。域名需解析到该服务器，公网 80 端口可达且空闲；脚本会安装 Certbot、签发证书、启用 HTTPS 443 和自动续期。节点的证书域名请在下方单独填写。"
+                        : "Run this command on the Dash server. Point its DNS here and keep public port 80 reachable and free. The installer provisions Certbot, HTTPS on 443 and automatic renewal. Configure the node's own certificate domain separately below."}
+                    </p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Input
+                        label={zh ? "面板域名" : "Panel domain"}
+                        placeholder="dash.example.com"
+                        value={dashDomain}
+                        onValueChange={(value) => {
+                          setDashDomain(value);
+                          setDashCommand("");
+                        }}
+                      />
+                      <Input
+                        label={zh ? "面板 ACME 邮箱" : "Panel ACME email"}
+                        type="email"
+                        value={dashEmail}
+                        onValueChange={(value) => {
+                          setDashEmail(value);
+                          setDashCommand("");
+                        }}
+                      />
+                    </div>
+                    <Checkbox
+                      size="sm"
+                      isSelected={dashAgreeTos}
+                      onValueChange={(value) => {
+                        setDashAgreeTos(value);
+                        setDashCommand("");
+                      }}
+                    >
+                      {zh ? "我同意 " : "I agree to the "}
+                      <a
+                        className="text-primary"
+                        href="https://letsencrypt.org/repository/"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Let’s Encrypt {zh ? "服务条款" : "terms"}
+                      </a>
+                    </Checkbox>
+                    <Button
+                      size="sm"
+                      variant="flat"
+                      isDisabled={
+                        !dashAgreeTos || !dashDomain.trim() || !dashEmail.trim()
+                      }
+                      onPress={() => {
+                        try {
+                          const command = buildDashHTTPSCommand({
+                            scriptUrl: applyGitHubProxy(
+                              installScriptUrl,
+                              selectedGithubProxy,
+                            ),
+                            scriptPath: installScriptPath,
+                            version: getVersion(),
+                            domain: dashDomain,
+                            email: dashEmail,
+                            agreeTos: dashAgreeTos,
+                          });
+                          setDashCommand(command);
+                          onCopyCommand(command);
+                          setFormError("");
+                        } catch {
+                          setFormError(
+                            zh
+                              ? "请填写有效的小写面板域名和邮箱，并确认服务条款。"
+                              : "Enter a valid lowercase panel domain and email, and accept the terms.",
+                          );
+                        }
+                      }}
+                    >
+                      {zh
+                        ? "复制面板 HTTPS 配置命令"
+                        : "Copy panel HTTPS command"}
+                    </Button>
+                    {dashCommand && (
+                      <>
+                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-medium bg-default-100 p-3 text-xs">
+                          {dashCommand}
+                        </pre>
+                        <p className="text-xs text-default-500">
+                          {zh
+                            ? "执行成功后，请打开新地址登录，再生成节点引导脚本："
+                            : "After it succeeds, sign in at the new address and generate the node command: "}{" "}
+                          <a
+                            className="text-primary"
+                            href={`https://${dashDomain.trim()}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            https://{dashDomain.trim()}
+                          </a>
+                        </p>
+                      </>
+                    )}
+                  </section>
+                )}
               <section className="space-y-4">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <Select
@@ -465,9 +586,25 @@ export default function GuidedAddModal({
                     />
                     <p className="text-xs text-default-500 sm:col-span-2">
                       {zh
-                        ? "安装脚本会自动安装 Certbot，并在节点申请证书、部署私钥和配置续期。域名需解析到节点且公网可访问 80 端口。运行脚本即同意 Let's Encrypt 服务条款。"
-                        : "The script installs Certbot, obtains and deploys the certificate, and enables renewal. Point the domain to this node and allow inbound port 80. Running the script accepts the Let's Encrypt terms."}
+                        ? "域名需解析到这台节点，公网 80 端口须可达且空闲。安装时自动签发，Agent 开机保活、启动时和每 12 小时检查续期，失败后 5 分钟重试；证书更新后自动重启使用它的 Portal。OpenCtrl 仍仅监听回环地址。"
+                        : "Point this domain to the node and keep public port 80 reachable and free. The script issues the certificate. Agent checks renewal on startup and every 12 hours, retries failures after 5 minutes, and restarts affected Portals after rotation. OpenCtrl stays on loopback."}
                     </p>
+                    <Checkbox
+                      className="sm:col-span-2"
+                      size="sm"
+                      isSelected={form.agreeTos}
+                      onValueChange={(value) => updateField("agreeTos", value)}
+                    >
+                      {zh ? "我同意 " : "I agree to the "}
+                      <a
+                        className="text-primary"
+                        href="https://letsencrypt.org/repository/"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Let’s Encrypt {zh ? "服务条款" : "terms"}
+                      </a>
+                    </Checkbox>
                   </div>
                 )}
               </section>

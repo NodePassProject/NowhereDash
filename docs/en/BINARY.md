@@ -167,6 +167,37 @@ sudo /tmp/nowheredash-install.sh install dash --port 4000
 
 Open the displayed URL and use the web setup wizard to configure the database and administrator.
 
+### Automatic HTTPS and renewal
+
+Point `dash.example.com` A/AAAA records at the panel server; remove any stale AAAA pointing elsewhere. HTTP-01 needs public port 80 reachable and free. Cloudflare DNS-only records work. After accepting the Let's Encrypt terms:
+
+```bash
+sudo bash /tmp/nowheredash-install.sh install dash --yes \
+  --dash-domain dash.example.com \
+  --dash-acme-email ops@example.com \
+  --agree-acme-tos
+```
+
+For an existing HTTP panel, replace `install` with `update`. Native HTTPS defaults to port 443; override with `--port`. The installer provisions Certbot, a public certificate, restricted key permissions, and a dedicated systemd renewal timer. No configuration edits are needed. Subsequent plain `nowheredash-ctl update` commands retain the saved domain, email, and HTTPS settings.
+
+The `nowheredash-certbot.timer` checks twice daily and after boot. A successful renewal validates hostname, expiry, and key pairing before deploying and restarting Dash. Failed validation retains the old certificate. Test renewal with:
+
+```bash
+sudo certbot renew --cert-name nowheredash-panel-dash.example.com --dry-run --no-random-sleep-on-renew
+```
+
+Dry runs use the test CA and do not rotate the production certificate. Avoid repeatedly forcing live renewals, which can hit CA rate limits.
+
+### Panel-generated Agent onboarding
+
+In the HTTPS panel, open **Nodes → Node scripts → Guided add**, choose active Agent and Certbot, enter the **node's own** domain and ACME email, and accept the terms. The generated command pins the current Release and includes a single-use registration token. An HTTP panel also offers a command to provision panel HTTPS first.
+
+The node script installs OpenCtrl, the standalone Agent and Certbot, registers automatically, reports its actual public address and obtains its certificate during installation. OpenCtrl stays on `127.0.0.1`; Agent connects outbound to the public HTTPS panel without SSH forwarding. Each issuing node needs DNS pointing to itself and reachable, free public port 80.
+
+Agent survives reboot, checks renewal on startup and every 12 hours, and retries failures after 5 minutes. Private keys remain on the node; only certificate paths, expiry and readiness are reported. Select its deployed certificate when creating a `tls=2` Portal. On rotation, Agent atomically deploys the new pair and restarts running Portals using it. Use CA/hostname verification with the correct SNI instead of pinning an old fingerprint across renewal.
+
+Dash uses lineage `nowheredash-panel-DOMAIN`; Agent uses `nowheredash-DOMAIN`. The panel's dedicated timer neither disables the system Certbot timer nor changes unrelated services' certificates.
+
 Enable Dash's built-in HTTPS with existing PEM files:
 
 ```bash
@@ -184,7 +215,7 @@ Release selection:
 ```bash
 sudo /tmp/nowheredash-install.sh install dash --stable
 sudo /tmp/nowheredash-install.sh install dash --beta
-sudo /tmp/nowheredash-install.sh install dash --version v4.0.6
+sudo /tmp/nowheredash-install.sh install dash --version v1.1.5
 ```
 
 ## Install Everything on One Host

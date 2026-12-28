@@ -47,6 +47,9 @@ func (s *RegistrationTokenStore) IssueWithOptions(name, mode string, certificate
 	if certificate.Provider == "certbot" && mode != "agent" {
 		return "", RegistrationClaims{}, errors.New("Certbot requires Agent mode")
 	}
+	if certificate.Provider == "certbot" && !certificate.AgreeTOS {
+		return "", RegistrationClaims{}, errors.New("Confirm the Let's Encrypt terms before generating a Certbot installation command")
+	}
 	token, claims, err := s.Issue(name)
 	if err != nil {
 		return "", claims, err
